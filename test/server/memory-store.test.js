@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { MemoryYouplayerStore } from '../../src/server/stores/memory-store.js';
 import { createYouplayerStore } from '../../src/server/youplayer-store.js';
+import { trackLikeKey } from '../../src/client-utils.js';
 
 async function withTempDir(fn) {
 	const dir = await mkdtemp(path.join(os.tmpdir(), 'youplayer-memory-store-'));
@@ -161,6 +162,45 @@ test('deletePlaylistItem removes by playlist index and rewrites later summaries'
 	assert.deepEqual(await store.getPlaylistItems(user.id, 'mix.json'), [{ title: 'Second' }]);
 	assert.equal(await store.deletePlaylist(user.id, 'mix.json'), true);
 	await assert.rejects(() => store.getPlaylistItems(user.id, 'mix.json'), /introuvable/);
+});
+
+test('updatePlaylistItemArtwork fills SoundCloud covers idempotently and never overwrites', async () => {
+	const { store, user, admin } = await createStoreWithUsers();
+	const legacy = { type: 'soundcloud', url: 'https://soundcloud.com/jul/la-miss', title: 'La miss', artist: 'JuL' };
+	await store.appendPlaylistItems(user.id, 'covers.json', [
+		legacy,
+		{ type: 'soundcloud', url: 'https://soundcloud.com/jul/deuxieme', title: 'Deuxième', artist: 'JuL',
+			albumCoverURL: 'https://i1.sndcdn.com/keep-me.jpg' },
+		{ type: 'youtube', id: 'abc123XYZ00', title: 'YT', url: 'https://www.youtube.com/watch?v=abc123XYZ00' },
+		{ type: 'local', url: 'local-file.mp3', title: 'Local' }
+	]);
+	const cover = 'https://i1.sndcdn.com/artworks-backfill.jpg';
+
+	const updated = await store.updatePlaylistItemArtwork(user.id, 'covers.json', 0, trackLikeKey(legacy), cover);
+	assert.equal(updated.albumCoverURL, cover, 'the legacy SoundCloud item gains its cover');
+	assert.equal((await store.getPlaylistItems(user.id, 'covers.json'))[0].albumCoverURL, cover);
+
+	const again = await store.updatePlaylistItemArtwork(user.id, 'covers.json', 0, trackLikeKey(legacy), 'https://i1.sndcdn.com/other.jpg');
+	assert.equal(again.__unchanged, true, 'an already covered item is never overwritten');
+	assert.equal((await store.getPlaylistItems(user.id, 'covers.json'))[0].albumCoverURL, cover);
+
+	const settled = await store.updatePlaylistItemArtwork(user.id, 'covers.json', 1, trackLikeKey({
+		type: 'soundcloud', url: 'https://soundcloud.com/jul/deuxieme'
+	}), cover);
+	assert.equal(settled.__unchanged, true, 'an existing image is never replaced');
+
+	const untouched = await store.updatePlaylistItemArtwork(user.id, 'covers.json', 2, trackLikeKey({
+		type: 'youtube', id: 'abc123XYZ00'
+	}), cover);
+	assert.equal(untouched.albumCoverURL, undefined, 'non SoundCloud items are never touched');
+
+	await assert.rejects(() => store.updatePlaylistItemArtwork(user.id, 'covers.json', 0, 'wrong-key', cover),
+		/Le morceau a changé/);
+	assert.equal(await store.updatePlaylistItemArtwork(user.id, 'covers.json', 99, null, cover), null,
+		'an out of range index stays null');
+	await assert.rejects(() => store.updatePlaylistItemArtwork(admin.id, 'covers.json', 0, trackLikeKey(legacy), cover),
+		/Playlist introuvable/, 'another account never touches this playlist');
+	assert.equal((await store.getPlaylistItems(user.id, 'covers.json'))[0].albumCoverURL, cover);
 });
 
 test('event and audit logs are newest first and respect limits', async () => {

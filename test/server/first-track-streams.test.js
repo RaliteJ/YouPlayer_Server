@@ -191,6 +191,143 @@ test('disconnect during fallback terminates both active processes and prevents l
 	assert.equal(children.length, 3);
 });
 
+test('a premium-blocked Spotify track triggers the audit callback and fails the stream', async () => {
+	let auditCalls = [];
+	const { manager, children } = createHarness(
+		async () => 'youtube-id',
+		{ onPremiumDetected: (owner, track) => { auditCalls.push({ owner, track }); } }
+	);
+	const owner = { userId: 'user-a', sessionId: 'session-a' };
+	const stream = manager.createStream({ owner, track: { type: 'spotify', title: 'T', artist: 'A' } });
+	const response = new PassThrough();
+	await manager.openStream(stream.id, owner, response);
+
+	// First client (fast): premium stderr, no audio data.
+	children[0].child.stderr.write(Buffer.from('ERROR: This video is only available to Music Premium members'));
+	children[0].child.stderr.end();
+	children[0].child.exitCode = 1;
+	children[0].child.emit('close', 1, null);
+
+	// YouTube retry (normal client): fails with a NON-premium error — the
+	// premium evidence from the first client must still trigger the audit.
+	children[2].child.stderr.write(Buffer.from('ERROR: Connection reset by peer'));
+	children[2].child.stderr.end();
+	children[2].child.exitCode = 1;
+	children[2].child.emit('close', 1, null);
+
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(auditCalls.length, 1, 'the premium audit fires exactly once');
+	assert.equal(auditCalls[0].owner.userId, 'user-a', 'the audit carries the owner');
+	assert.equal(auditCalls[0].track.type, 'spotify', 'the audit carries the track');
+	assert.equal(children.length, 3, 'no SoundCloud fallback child is spawned');
+	assert.equal(stream.state, FIRST_TRACK_STREAM_STATES.ERROR, 'the stream fails for the client to skip');
+	manager.stopAll('test_cleanup');
+});
+
+test('a premium fast client followed by a successful YouTube retry never audits', async () => {
+	let auditCalls = 0;
+	const { manager, children } = createHarness(
+		async () => 'youtube-id',
+		{ onPremiumDetected: () => { auditCalls++; } }
+	);
+	const owner = { userId: 'user-a', sessionId: 'session-a' };
+	const stream = manager.createStream({ owner, track: { type: 'spotify', title: 'T', artist: 'A' } });
+	await manager.openStream(stream.id, owner, new PassThrough());
+
+	// First client (fast): premium stderr.
+	children[0].child.stderr.write(Buffer.from('ERROR: This video is only available to Music Premium members'));
+	children[0].child.stderr.end();
+	children[0].child.exitCode = 1;
+	children[0].child.emit('close', 1, null);
+
+	// YouTube retry (normal client): SUCCEEDS — no audit.
+	children[2].child.stdout.end(Buffer.from('audio'));
+	children[2].child.exitCode = 0;
+	children[2].child.emit('close', 0, null);
+
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(auditCalls, 0, 'a successful YouTube retry means no premium audit');
+	children[1].child.stdout.write(Buffer.from('mp3'));
+	children[1].child.exitCode = 0;
+	children[1].child.emit('close', 0, null);
+	assert.equal(stream.state, FIRST_TRACK_STREAM_STATES.FINISHED);
+});
+
+test('a non-premium error on both clients never triggers the premium audit', async () => {
+	let auditCalls = 0;
+	const { manager, children } = createHarness(
+		async () => 'youtube-id',
+		{ onPremiumDetected: () => { auditCalls++; } }
+	);
+	const owner = { userId: 'user-a', sessionId: 'session-a' };
+	const stream = manager.createStream({ owner, track: { type: 'spotify', title: 'T', artist: 'A' } });
+	await manager.openStream(stream.id, owner, new PassThrough());
+
+	// Both clients fail non-premium: no audit.
+	children[0].child.stderr.write(Buffer.from('ERROR: unable to download video'));
+	children[0].child.stderr.end();
+	children[0].child.exitCode = 1;
+	children[0].child.emit('close', 1, null);
+
+	children[2].child.stderr.write(Buffer.from('ERROR: Connection reset'));
+	children[2].child.stderr.end();
+	children[2].child.exitCode = 1;
+	children[2].child.emit('close', 1, null);
+
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(auditCalls, 0, 'no premium audit when neither client saw premium');
+	assert.equal(stream.state, FIRST_TRACK_STREAM_STATES.ERROR);
+});
+
+test('a manual source override never triggers the premium audit even on premium', async () => {
+	let auditCalls = 0;
+	const { manager, children } = createHarness(
+		async () => 'youtube-id',
+		{ onPremiumDetected: () => { auditCalls++; } }
+	);
+	const owner = { userId: 'user-a', sessionId: 'session-a' };
+	const stream = manager.createStream({ owner,
+		track: { type: 'spotify', title: 'T', artist: 'A', __sourceOverride: 'abcdefghijk' } });
+	await manager.openStream(stream.id, owner, new PassThrough());
+
+	// Both clients fail with premium stderr.
+	children[0].child.stderr.write(Buffer.from('ERROR: This video is only available to Music Premium members'));
+	children[0].child.stderr.end();
+	children[0].child.exitCode = 1;
+	children[0].child.emit('close', 1, null);
+
+	children[2].child.stderr.write(Buffer.from('ERROR: This video is only available to Music Premium members'));
+	children[2].child.stderr.end();
+	children[2].child.exitCode = 1;
+	children[2].child.emit('close', 1, null);
+
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(auditCalls, 0, 'a manual source override never enters the premium audit');
+	assert.equal(stream.state, FIRST_TRACK_STREAM_STATES.ERROR);
+});
+
+test('the premium audit is skipped if audio already reached the client', async () => {
+	let auditCalls = 0;
+	const { manager, children } = createHarness(
+		async () => 'youtube-id',
+		{ onPremiumDetected: () => { auditCalls++; } }
+	);
+	const owner = { userId: 'user-a', sessionId: 'session-a' };
+	const stream = manager.createStream({ owner, track: { type: 'spotify', title: 'T', artist: 'A' } });
+	await manager.openStream(stream.id, owner, new PassThrough());
+
+	// Audio data was produced before the premium failure.
+	children[0].child.stdout.write(Buffer.from('partial-audio'));
+	children[0].child.stderr.write(Buffer.from('ERROR: This video is only available to Music Premium members'));
+	children[0].child.stderr.end();
+	children[0].child.exitCode = 1;
+	children[0].child.emit('close', 1, null);
+
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(auditCalls, 0, 'no audit after audio started');
+	assert.equal(stream.state, FIRST_TRACK_STREAM_STATES.ERROR);
+});
+
 test("a source resolution error cleans the starting stream", async () => {
 	const { manager } = createHarness(async () => {
 		throw new Error("resolution failed");

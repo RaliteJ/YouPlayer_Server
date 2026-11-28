@@ -2962,3 +2962,118 @@ test('synced lyrics keep the current line centered from first to last without ma
         assert.equal(await page.$eval('#lyrics-content', content => content.textContent), 'Texte seul sans horodatages');
     } finally { await context.close(); }
 });
+
+test('SoundCloud covers: bounded square cards, real persist chain, legacy preview backfill', { timeout: 45000 }, async t => {
+	if (browserSetupError) return t.skip(`Browser test unavailable: ${browserSetupError.message}`);
+	const context = await browser.createBrowserContext();
+	const originalFetch = globalThis.fetch;
+	try {
+		const store = app.locals.youplayerStore;
+		const user = await store.createUser({ pseudo: 'sc-cover-e2e', password: 'synthetic-sc-cover-password' });
+		const cdnCover = 'https://i1.sndcdn.com/artworks-sc-cover-e2e.jpg';
+		await store.appendPlaylistItems(user.id, 'sc-e2e-new.json', []);
+		await store.appendPlaylistItems(user.id, 'sc-e2e-legacy.json', {
+			type: 'soundcloud', title: 'E2E Legacy', artist: 'JuL',
+			url: 'https://soundcloud.com/jul/e2e-legacy', albumCoverURL: ''
+		});
+
+		// Le serveur résout l'oEmbed de l'ancien titre sans réseau réel.
+		globalThis.fetch = async (url, ...args) => {
+			if (String(url).startsWith('https://soundcloud.com/oembed')) {
+				return Response.json({ thumbnail_url: cdnCover });
+			}
+			return originalFetch(url, ...args);
+		};
+
+		const page = await context.newPage();
+		page.setDefaultTimeout(10000);
+		const pngCover = Buffer.from(
+			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+		const origin = new URL(baseUrl).origin;
+		await page.setRequestInterception(true);
+		page.on('request', request => {
+			const url = new URL(request.url());
+			if (url.pathname === '/soundcloud/status' && request.method() === 'GET') {
+				return void request.respond({ status: 200, contentType: 'application/json',
+					body: JSON.stringify({ enabled: true, mode: 'web', downloadEnabled: true }) });
+			}
+			if (url.pathname === '/soundcloud/search' && request.method() === 'POST') {
+				return void request.respond({ status: 200, contentType: 'application/json',
+					body: JSON.stringify({ tracks: [{
+						title: 'E2E fresh', artist: 'JuL',
+						url: 'https://soundcloud.com/jul/e2e-fresh', artwork: cdnCover
+					}], source: 'web' }) });
+			}
+			if (url.href === cdnCover) {
+				return void request.respond({ status: 200, contentType: 'image/png', body: pngCover });
+			}
+			if (url.origin === origin || /^(blob:|data:)/.test(request.url())) return void request.continue();
+			return void request.abort();
+		});
+
+		await page.goto(baseUrl, { waitUntil: 'networkidle0' });
+		await page.evaluate(async ({ pseudo, password }) => {
+			const response = await fetch('/auth/login', { method: 'POST',
+				headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pseudo, password }) });
+			if (!response.ok) throw new Error('Synthetic login failed');
+		}, { pseudo: 'sc-cover-e2e', password: 'synthetic-sc-cover-password' });
+		await page.reload({ waitUntil: 'networkidle0' });
+
+		// Onglet SoundCloud : recherche fictive, pochette carrée bornée sur la carte.
+		await page.evaluate(async () => {
+			const { App } = await import(document.querySelector('script[type="module"]').src);
+			window.scCoverApp = App;
+			await App.loadView('add_soundcloud');
+			await App.openSoundCloudTab();
+			document.getElementById('query_sc').value = 'e2e';
+			await App.searchSoundCloud();
+		});
+		const coverHandle = await page.waitForFunction(() => {
+			const image = document.querySelector('.soundcloud-card .soundcloud-artwork');
+			return image && image.src;
+		});
+		assert.equal(await coverHandle.jsonValue(), cdnCover, 'the real card shows the genuine cover');
+		const box = await page.$eval('.soundcloud-card .soundcloud-artwork', image => {
+			const rect = image.getBoundingClientRect();
+			return { width: rect.width, height: rect.height };
+		});
+		assert.ok(box.width > 0, 'the card cover renders with layout');
+		assert.equal(box.height, box.width, 'the card cover is square');
+		assert.ok(box.width <= 128, `the card cover stays bounded (saw ${box.width}px)`);
+
+		// Chaîne réelle du nouveau titre : modal, ajout, JSON persisté.
+		await page.click('.soundcloud-card [aria-label="Ajouter à une playlist"]');
+		await page.waitForSelector('#modal-playlist-select option[value="sc-e2e-new.json"]');
+		await page.select('#modal-playlist-select', 'sc-e2e-new.json');
+		await page.click('#btn-modal-add-existing');
+		await page.waitForFunction(() => document.getElementById('playlist-modal').style.display === 'none');
+		let persistedCover = '';
+		for (let attempt = 0; attempt < 50 && !persistedCover; attempt++) {
+			const items = await store.getPlaylistItems(user.id, 'sc-e2e-new.json');
+			persistedCover = items[0]?.albumCoverURL || '';
+			if (!persistedCover) await new Promise(resolve => setTimeout(resolve, 100));
+		}
+		assert.equal(persistedCover, cdnCover,
+			'the whole card → modal → /update_playlist chain persisted the public cover');
+
+		// Consultation de l'aperçu : l'ancien titre reçoit sa pochette, ciblé.
+		await page.evaluate(async () => {
+			const App = window.scCoverApp;
+			await App.openPlaylistPreview({ name: 'sc-e2e-legacy.json', title: 'sc-e2e-legacy' });
+		});
+		await page.waitForFunction(expected => {
+			const image = document.querySelector('#playlist-preview-list [data-preview-index="0"] img.queue-cover');
+			return image && image.src === expected;
+		}, { timeout: 8000 }, cdnCover);
+		let legacyCover = '';
+		for (let attempt = 0; attempt < 50 && !legacyCover; attempt++) {
+			const items = await store.getPlaylistItems(user.id, 'sc-e2e-legacy.json');
+			legacyCover = items[0]?.albumCoverURL || '';
+			if (!legacyCover) await new Promise(resolve => setTimeout(resolve, 100));
+		}
+		assert.equal(legacyCover, cdnCover, 'the legacy preview consultation completed its cover in the JSON');
+	} finally {
+		globalThis.fetch = originalFetch;
+		await context.close();
+	}
+});

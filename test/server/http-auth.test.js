@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
-import { trackLikeKey } from '../../src/client-utils.js';
+import { trackLikeKey, LIKED_PLAYLIST } from '../../src/client-utils.js';
 
 let app;
 let tempRoot;
@@ -488,6 +488,7 @@ before(async () => {
 	process.env.YOUPLAYER_LOCAL_SONG_DIR = path.join(tempRoot, 'local_song');
 	process.env.YOUPLAYER_REQUIRE_ORIGIN = 'true';
 	process.env.YOUPLAYER_UPLOAD_MAX_BYTES = '1024';
+	process.env.YOUPLAYER_SOUNDCLOUD_DOWNLOAD_ENABLED = 'true';
 	delete process.env.YOUPLAYER_YOUTUBE_API_KEY;
 	delete process.env.YOUTUBE_API_KEY;
 	process.env.YOUPLAYER_SPOTIFY_CLIENT_ID = 'test-client-id';
@@ -528,6 +529,9 @@ before(async () => {
 				})
 			};
 		}
+		if (target.startsWith('https://soundcloud.com/oembed')) {
+			return Response.json({ title: 'Ignoré', html: '<iframe>', thumbnail_url: 'https://i1.sndcdn.com/artworks-backfill-oembed.jpg' });
+		}
 		throw new Error(`Unexpected external request: ${target}`);
 	};
 
@@ -546,6 +550,7 @@ after(async () => {
 	delete process.env.YOUPLAYER_MUSIQ_DIR;
 	delete process.env.YOUPLAYER_LOCAL_SONG_DIR;
 	delete process.env.YOUPLAYER_REQUIRE_ORIGIN;
+	delete process.env.YOUPLAYER_SOUNDCLOUD_DOWNLOAD_ENABLED;
 	if (originalUploadMaxBytes === undefined) delete process.env.YOUPLAYER_UPLOAD_MAX_BYTES;
 	else process.env.YOUPLAYER_UPLOAD_MAX_BYTES = originalUploadMaxBytes;
 	delete process.env.YOUPLAYER_YOUTUBE_API_KEY;
@@ -930,6 +935,292 @@ test('two successive play-next inserts keep request order ahead of the planned q
 	assert.equal((await client.request('/next_song')).body.currentId, 2, 'C plays first');
 	assert.equal((await client.request('/next_song')).body.currentId, 3, 'then D');
 	assert.equal((await client.request('/next_song')).body.currentId, 1, 'then the planned B');
+	await client.request('/auth/logout', { method: 'POST' });
+});
+
+test('SoundCloud additions follow the YouTube queue actions: play now, play next and refusals', async () => {
+	const client = createClient();
+	const stranger = createClient();
+	const playlist = 'sc-queue-actions.json';
+	for (let i = 0; i < 2; i++) {
+		const url = `sc-actions-${i}.mp3`;
+		await writeFile(path.join(tempRoot, 'local_song', url), 'audio');
+		assert.equal((await client.request('/update_playlist', {
+			method: 'POST', body: { arg: { playlist, song: { type: 'local', title: `Track ${i}`, url } } }
+		})).status, 200);
+	}
+	// Unauthenticated sessions never queue SoundCloud material.
+	const song = { type: 'soundcloud', title: 'La miss', artist: 'JuL', url: 'https://soundcloud.com/jul/la-miss' };
+	assert.equal((await stranger.request('/add_song_ecoute', { method: 'POST', body: { song, enqueue: true } })).status, 401);
+	await login(client);
+	await client.request('/playlist_used', { method: 'POST', body: { arg: [playlist], random: false } });
+	assert.equal((await client.request('/next_song')).body.currentId, 0, 'A plays');
+
+	const enqueued = await client.request('/add_song_ecoute', { method: 'POST', body: { song, enqueue: true } });
+	assert.equal(enqueued.status, 200);
+	assert.equal(enqueued.body.currentId, 0, 'play-next keeps A playing');
+	const state = (await client.request('/playback_state')).body;
+	assert.equal(state.queue[0].__sessionIndex, 2, 'the SoundCloud track is queued next');
+	assert.equal(state.queue[0].type, 'soundcloud');
+	assert.equal(state.queue[0].url, 'https://soundcloud.com/jul/la-miss');
+	assert.equal(state.queue[1].__sessionIndex, 1, 'then the planned B');
+
+	// A play-now addition becomes the next track without leaving the listen-next slot behind.
+	const played = await client.request('/add_song_ecoute', {
+		method: 'POST',
+		body: { song: { ...song, title: 'Deuxième', url: 'https://soundcloud.com/jul/deuxieme' } }
+	});
+	assert.equal(played.status, 200);
+	const afterState = (await client.request('/playback_state')).body;
+	assert.deepEqual(afterState.queue.map(item => item.__sessionIndex), [3, 2, 1],
+		'play-now joins as the next track, listen-next keeps its slot');
+
+	// The SoundCloud contract stays as narrow as before: everything but the
+	// song an the optional enqueue flag keeps being refused.
+	for (const invalid of [{ song, arg: 2 }, { song, playlist: 'mix.json' }, { song, key: 'x' },
+		{ song, enqueue: 'x' }, { song, controlled: true }, { song, collection: [song], collectionIndex: 0 }]) {
+		assert.equal((await client.request('/add_song_ecoute', { method: 'POST', body: invalid })).status, 400,
+			`must refuse: ${JSON.stringify(Object.keys(invalid))}`);
+	}
+	await client.request('/auth/logout', { method: 'POST' });
+});
+
+test('persisted SoundCloud metadata stays minimal in playlists and likes', async () => {
+	const client = createClient();
+	const store = app.locals.youplayerStore;
+	const user = await store.createUser({ pseudo: 'sc-persist', password: 'synthetic-password123' });
+	await login(client, 'sc-persist', 'synthetic-password123');
+
+	const persisted = await client.request('/update_playlist', {
+		method: 'POST',
+		body: { arg: { playlist: 'sc-persisted', song: {
+			type: 'soundcloud',
+			title: '  La miss ',
+			artist: ' JuL ',
+			url: 'https://soundcloud.com/jul/la-miss?utm_source=x',
+			album: 'Something',
+			albumCoverURL: '/play/soundcloud-artwork/queue-untrusted',
+			thumbnail: 'https://example.test/cover.jpg',
+			__queueId: 'queue-untrusted'
+		} } }
+	});
+	assert.equal(persisted.status, 200);
+	const stored = (await store.getPlaylistItems(user.id, 'sc-persisted.json'))[0];
+	assert.equal(stored.type, 'soundcloud');
+	assert.equal(stored.title, 'La miss');
+	assert.equal(stored.artist, 'JuL');
+	assert.equal(stored.url, 'https://soundcloud.com/jul/la-miss', 'playlists keep the canonical link only');
+	assert.equal(stored.albumCoverURL, '', 'no internal artwork URL is persisted');
+	assert.equal(stored.thumbnail, undefined, 'no upstream thumbnail is persisted');
+	assert.equal(stored.__queueId, undefined, 'no session queue id is persisted');
+	assert.equal(Object.keys(stored).filter(name => name.startsWith('__')).length, 0, 'no session metadata is persisted');
+
+	// Like from a discovered card: same minimal storage through the game route.
+	const liked = await client.request('/liked_tracks', {
+		method: 'POST',
+		body: {
+			song: { type: 'soundcloud', title: 'La miss', artist: 'JuL', url: 'https://soundcloud.com/jul/la-miss' },
+			key: trackLikeKey({ type: 'soundcloud', url: 'https://soundcloud.com/jul/la-miss' }),
+			liked: true
+		}
+	});
+	assert.equal(liked.status, 200);
+	let likedItems = await store.getPlaylistItems(user.id, LIKED_PLAYLIST);
+	assert.equal(likedItems.length, 1);
+	assert.equal(likedItems[0].albumCoverURL, '', 'no internal session artwork reaches the liked playlist');
+	assert.equal(likedItems[0].title, 'La miss');
+
+	// Like of a bare session item goes back through the same sanitization.
+	const queued = await client.request('/add_song_ecoute', {
+		method: 'POST',
+		body: { song: { type: 'soundcloud', title: 'Session track', artist: 'Ju Sessions',
+			url: 'https://soundcloud.com/jul-sessions/session-track?x=1' } }
+	});
+	assert.equal(queued.status, 200);
+	const sessionLike = await client.request('/liked_tracks', {
+		method: 'POST',
+		body: { trackId: queued.body.queue[0].__sessionIndex, key: trackLikeKey(queued.body.queue[0]), liked: true }
+	});
+	assert.equal(sessionLike.status, 200);
+	likedItems = await store.getPlaylistItems(user.id, LIKED_PLAYLIST);
+	const storedSession = likedItems.find(item => item.url === 'https://soundcloud.com/jul-sessions/session-track');
+	assert.ok(storedSession, 'the liked session track is persisted');
+	assert.equal(storedSession.title, 'Session track');
+	assert.equal(storedSession.albumCoverURL, '');
+	assert.equal(Object.keys(storedSession).filter(name => name.startsWith('__')).length, 0,
+		'no session metadata is persisted');
+	await client.request('/auth/logout', { method: 'POST' });
+});
+
+test('the public SoundCloud cover persists in playlists and likes', async () => {
+	const client = createClient();
+	const store = app.locals.youplayerStore;
+	const user = await store.createUser({ pseudo: 'sc-cover', password: 'synthetic-password123' });
+	await login(client, 'sc-cover', 'synthetic-password123');
+	const song = { type: 'soundcloud', title: 'La miss', artist: 'JuL',
+		url: 'https://soundcloud.com/jul/la-miss',
+		albumCoverURL: 'https://i1-cf.sndcdn.com/artworks-persist-cover.jpg' };
+
+	// A hostile thumbnail never becomes the stored cover; the CDN one does.
+	const persisted = await client.request('/update_playlist', {
+		method: 'POST',
+		body: { arg: { playlist: 'sc-cover-playlist', song: { ...song, thumbnail: 'https://example.test/never.jpg' } } }
+	});
+	assert.equal(persisted.status, 200);
+	const stored = (await store.getPlaylistItems(user.id, 'sc-cover-playlist.json'))[0];
+	assert.equal(stored.albumCoverURL, 'https://i1-cf.sndcdn.com/artworks-persist-cover.jpg');
+	assert.equal(stored.thumbnail, undefined, 'only albumCoverURL feeds the stored cover');
+
+	// The session track shows the public cover until a private one exists,
+	// and the internal marker keeps it available for later persistence.
+	const added = await client.request('/add_song_ecoute', { method: 'POST', body: { song } });
+	assert.equal(added.status, 200);
+	const queued = added.body.queue[0];
+	assert.equal(queued.albumCoverURL, 'https://i1-cf.sndcdn.com/artworks-persist-cover.jpg',
+		'the public cover shows in the queue until a private one exists');
+	assert.equal(queued.__publicArtwork, song.albumCoverURL,
+		'the internal marker keeps the public cover for persistence');
+
+	// Liking the session item stores the public cover, never the marker.
+	const sessionLike = await client.request('/liked_tracks', {
+		method: 'POST',
+		body: { trackId: queued.__sessionIndex, key: trackLikeKey(queued), liked: true }
+	});
+	assert.equal(sessionLike.status, 200);
+	const liked = await store.getPlaylistItems(user.id, LIKED_PLAYLIST);
+	assert.equal(liked.length, 1);
+	assert.equal(liked[0].albumCoverURL, song.albumCoverURL, 'the liked track keeps its public cover');
+	assert.equal(liked[0].__publicArtwork, undefined, 'the internal marker never persists');
+
+	// A discovered card like stores the same public cover through the same guard.
+	const cardLike = await client.request('/liked_tracks', {
+		method: 'POST',
+		body: { song: { ...song, albumCoverURL: 'https://cdn.evil.example/never.jpg' },
+			key: trackLikeKey(song), liked: true }
+	});
+	assert.equal(cardLike.status, 200);
+	const likedAfter = await store.getPlaylistItems(user.id, LIKED_PLAYLIST);
+	assert.equal(likedAfter.length, 1, 'a hostile cover never creates a second liked entry');
+	assert.equal(likedAfter[0].albumCoverURL, song.albumCoverURL, 'the existing public cover survives');
+	await client.request('/auth/logout', { method: 'POST' });
+});
+
+test('the SoundCloud cover backfill completes legacy items idempotently and per account', async () => {
+	const client = createClient();
+	const store = app.locals.youplayerStore;
+	const user = await store.createUser({ pseudo: 'sc-backfill', password: 'synthetic-password123' });
+	await login(client, 'sc-backfill', 'synthetic-password123');
+	const legacy = { type: 'soundcloud', title: 'Legacy', artist: 'JuL',
+		url: 'https://soundcloud.com/jul/backfill-legacy', albumCoverURL: '' };
+	await store.appendPlaylistItems(user.id, 'sc-backfilled.json', legacy);
+	const key = trackLikeKey(legacy);
+
+	assert.equal((await client.request('/soundcloud/artwork/backfill', {
+		method: 'POST', body: { items: Array.from({ length: 21 }, () => ({ playlist: 'sc-backfilled.json', index: 0, key })) }
+	})).status, 400, 'an oversized batch is refused whole');
+
+	const first = await client.request('/soundcloud/artwork/backfill', {
+		method: 'POST', body: { items: [{ playlist: 'sc-backfilled.json', index: 0, key }] }
+	});
+	assert.equal(first.status, 200);
+	assert.equal(first.headers.get('cache-control'), 'no-store');
+	assert.deepEqual(first.body.results, [{
+		playlist: 'sc-backfilled.json', index: 0,
+		artwork: 'https://i1.sndcdn.com/artworks-backfill-oembed.jpg', updated: true
+	}], 'only the validated public CDN cover comes back');
+	assert.equal((await store.getPlaylistItems(user.id, 'sc-backfilled.json'))[0].albumCoverURL,
+		'https://i1.sndcdn.com/artworks-backfill-oembed.jpg', 'the legacy JSON now carries its cover');
+
+	const second = await client.request('/soundcloud/artwork/backfill', {
+		method: 'POST', body: { items: [{ playlist: 'sc-backfilled.json', index: 0, key }] }
+	});
+	assert.equal(second.status, 200);
+	assert.deepEqual(second.body.results, [{
+		playlist: 'sc-backfilled.json', index: 0, artwork: null, updated: false
+	}], 'an already covered item is never rewritten');
+
+	const mismatch = await client.request('/soundcloud/artwork/backfill', {
+		method: 'POST', body: { items: [{ playlist: 'sc-backfilled.json', index: 0, key: 'wrong-key' }] }
+	});
+	assert.equal(mismatch.status, 200);
+	assert.deepEqual(mismatch.body.results, [{
+		playlist: 'sc-backfilled.json', index: 0, artwork: null, updated: false
+	}], 'a key mismatch tolerates into the baseline, never a rewrite');
+
+	const stranger = createClient();
+	const other = await store.createUser({ pseudo: 'sc-backfill-other', password: 'synthetic-password123' });
+	await store.appendPlaylistItems(other.id, 'sc-backfilled.json', {
+		type: 'soundcloud', title: 'Other', artist: 'Other',
+		url: 'https://soundcloud.com/other/track', albumCoverURL: ''
+	});
+	await login(stranger, 'sc-backfill-other', 'synthetic-password123');
+	const foreign = await stranger.request('/soundcloud/artwork/backfill', {
+		method: 'POST', body: { items: [{ playlist: 'sc-backfilled.json', index: 0, key }] }]
+	});
+	assert.equal(foreign.status, 200, 'the answer never mentions another account playlist');
+	assert.deepEqual(foreign.body.results, [{
+		playlist: 'sc-backfilled.json', index: 0, artwork: null, updated: false
+	}]);
+	const itemsAfter = await store.getPlaylistItems(other.id, 'sc-backfilled.json');
+	assert.equal(itemsAfter[0].albumCoverURL, '', 'another account item keeps its state');
+
+	// Le Liked suit le même chemin ciblé.
+	const likedLegacy = { type: 'soundcloud', title: 'Liked legacy', artist: 'JuL',
+		url: 'https://soundcloud.com/jul/liked-legacy', albumCoverURL: '' };
+	await store.appendPlaylistItems(user.id, LIKED_PLAYLIST, likedLegacy);
+	const likedBackfill = await client.request('/soundcloud/artwork/backfill', {
+		method: 'POST', body: { items: [{ playlist: LIKED_PLAYLIST, index: 0, key: trackLikeKey(likedLegacy) }] }
+	});
+	assert.equal(likedBackfill.body.results[0].updated, true);
+	assert.equal((await store.getPlaylistItems(user.id, LIKED_PLAYLIST))[0].albumCoverURL,
+		'https://i1.sndcdn.com/artworks-backfill-oembed.jpg');
+	await client.request('/auth/logout', { method: 'POST' });
+});
+
+test('a persisted SoundCloud playlist track is re-downloaded into the private session cache before playback', async () => {
+	const client = createClient();
+	await login(client, 'user');
+	const playlist = 'sc-redownload.json';
+	// One local track plays first; the persisted SoundCloud track stays queued.
+	await writeFile(path.join(tempRoot, 'local_song', 'sc-redownload-a.mp3'), 'audio');
+	assert.equal((await client.request('/update_playlist', {
+		method: 'POST', body: { arg: { playlist, song: { type: 'local', title: 'A', url: 'sc-redownload-a.mp3' } } }
+	})).status, 200);
+	assert.equal((await client.request('/update_playlist', {
+		method: 'POST', body: { arg: { playlist, song: { type: 'soundcloud', title: 'La décennie', artist: 'JuL', url: 'https://soundcloud.com/jul/la-decennie' } } }
+	})).status, 200);
+	await client.request('/playlist_used', { method: 'POST', body: { arg: [playlist], random: false } });
+	assert.equal((await client.request('/next_song')).body.currentId, 0, 'the local track is current');
+
+	// Keep the re-download attempt in flight long enough to observe the
+	// pending states deterministically; the harness never downloads media.
+	const slowedEnqueue = mock.method(downloadQueue, 'enqueue', async () => {
+		await new Promise(resolve => setTimeout(resolve, 100));
+	});
+	const cacheDir = path.join(tempRoot, 'musiq', client.sessionId());
+
+	const pending = await client.request('/play/1');
+	assert.equal(pending.status, 202);
+	assert.deepEqual(pending.body, { status: 'pending', path: '/play_status/1' });
+	const stillPending = await client.request('/play_status/1');
+	assert.equal(stillPending.status, 202, 'the re-download stays pending and never opens an external stream');
+
+	// Once the attempt settles, the generic failure marker covers the gap.
+	slowedEnqueue.restore();
+	await new Promise(resolve => setTimeout(resolve, 200));
+	const failedStatus = await client.request('/play_status/1');
+	assert.equal(failedStatus.status, 502);
+	assert.deepEqual(failedStatus.body, { status: 'failed', error: 'Téléchargement SoundCloud indisponible' });
+	const markers = await readdir(cacheDir);
+	assert.ok(markers.includes('1.failed'), 'the failure marker stays inside the session cache');
+
+	// A completed download turns the same private cache into playable audio.
+	await rm(path.join(cacheDir, '1.failed'));
+	await writeFile(path.join(cacheDir, '1.mp3'), 'synthetic sc audio');
+	const ready = await client.request('/play_status/1');
+	assert.equal(ready.status, 200);
+	assert.deepEqual(ready.body, { status: 'ready', path: '/play/1' },
+		'the readiness route sees exactly the private session cache file');
 	await client.request('/auth/logout', { method: 'POST' });
 });
 

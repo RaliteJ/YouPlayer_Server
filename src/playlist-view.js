@@ -352,6 +352,41 @@ export const playlistView = {
             }
             this.renderPlaylistPreview(playlist, tracks);
             if (playlist.name !== LIKED_PLAYLIST) void this.refreshLikes();
+            // Complétion des anciens titres SoundCloud sans pochette :
+            // déclenchée par cette consultation, ciblée (≤20) et auto-extinctive
+            // — une fois le JSON complété, plus aucun appel n'est émis.
+            void this.backfillSoundCloudPreviewArtworks(playlist, tracks);
+        }
+    },
+
+    // Renseigne les jaquettes manquantes via le backfill serveur idempotent,
+    // puis met à jour les rangées existantes sans re-rendre toute la liste.
+    async backfillSoundCloudPreviewArtworks(playlist, tracks) {
+        const pending = tracks.filter(track => track?.type === 'soundcloud'
+            && !track.albumCoverURL && !track.thumbnail)
+            .slice(0, 20)
+            .map(track => ({
+                playlist: playlist.name,
+                index: track.__playlistIndex,
+                key: trackLikeKey(track)
+            }));
+        if (pending.length === 0 || this.previewedPlaylist !== playlist.name) return;
+        const response = await this.apiFetch('/soundcloud/artwork/backfill', 'POST', { items: pending }).catch(() => null);
+        if (this.previewedPlaylist !== playlist.name || !Array.isArray(response?.results)) return;
+        for (const result of response.results) {
+            if (!result?.updated || typeof result.artwork !== 'string') continue;
+            const row = this.playlistPreviewList?.querySelector(`[data-preview-index="${result.index}"]`);
+            const placeholder = row?.querySelector('.queue-cover-placeholder');
+            if (!placeholder) continue;
+            const image = document.createElement('img');
+            image.className = 'queue-cover';
+            image.src = result.artwork;
+            image.alt = '';
+            image.width = 42;
+            image.height = 42;
+            image.loading = 'lazy';
+            image.decoding = 'async';
+            placeholder.replaceWith(image);
         }
     },
 

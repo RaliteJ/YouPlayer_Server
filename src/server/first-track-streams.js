@@ -24,6 +24,7 @@ function normalizePrincipal(principal = {}) {
 
 export function createFirstTrackStreamManager({
 	resolveSource,
+	onPremiumDetected,
 	logger,
 	spawnProcess = spawn,
 	createId = randomUUID,
@@ -193,17 +194,18 @@ export function createFirstTrackStreamManager({
 
 		record.opening = true;
 		let source = "";
+		const isSoundCloudTrack = record.track?.type === "soundcloud";
 		try {
 			source = String(await resolveSource(record.track) || "").trim();
 		} catch (cause) {
 			finalize(record, FIRST_TRACK_STREAM_STATES.ERROR, "source_error");
-			const error = new Error("Source audio YouTube introuvable", { cause });
+			const error = new Error(isSoundCloudTrack ? "Lecture SoundCloud indisponible" : "Source audio YouTube introuvable", { cause });
 			error.statusCode = 502;
 			throw error;
 		}
 		if (!source) {
 			finalize(record, FIRST_TRACK_STREAM_STATES.ERROR, "source_unavailable");
-			const error = new Error("Source audio YouTube introuvable");
+			const error = new Error(isSoundCloudTrack ? "Lecture SoundCloud indisponible" : "Source audio YouTube introuvable");
 			error.statusCode = 502;
 			throw error;
 		}
@@ -222,6 +224,24 @@ export function createFirstTrackStreamManager({
 		let ytDlp;
 		let ffmpeg;
 		function spawnDownloader(fast) {
+			// SoundCloud joue en flux direct: aucun drapeau d'extraction YouTube,
+			// aucune brique distante, aucune tentative de remplacement, et le
+			// premier essai est l'essai unique. YouTube garde son pipeline complet.
+			if (record.track?.type === "soundcloud") {
+				const child = spawnProcess(ytDlpCommand, [
+					"--ignore-config",
+					"--format", "bestaudio/best",
+					"--no-playlist",
+					"--no-cookies",
+					"--no-cache-dir",
+					"--no-progress",
+					"--output", "-",
+					"--",
+					source
+				], commonOptions);
+				record.children.push(child);
+				return child;
+			}
 			const child = spawnProcess(ytDlpCommand, [
 				"--js-runtimes", `node:${nodeBinary}`,
 				"--remote-components", "ejs:github",
@@ -239,7 +259,7 @@ export function createFirstTrackStreamManager({
 			return child;
 		}
 		try {
-			ytDlp = spawnDownloader(true);
+			ytDlp = spawnDownloader(record.track?.type === "soundcloud" ? false : true);
 			ffmpeg = spawnProcess(ffmpegCommand, [
 				"-hide_banner",
 				"-loglevel", "error",
@@ -274,25 +294,53 @@ export function createFirstTrackStreamManager({
 			});
 		};
 
+		// Premium detection: the first (fast) yt-dlp client's stderr is
+		// captured and checked for the Music Premium refusal. The evidence
+		// survives the YouTube retry, so a normal-client failure of any
+		// kind still triggers the audit — as long as NO audio was ever
+		// produced and the track is Spotify (never a manual source override).
+		const premiumPattern = /(?:premium\s+members?\s+only|members?-only\s+content|requires\s+a\s+premium\s+subscription|music\s+premium\s+members?)/i;
+		let sawPremium = false;
+		let anyData = false;
+		let premiumAudited = false;
+
 		function connectDownloader(child, fast) {
-			let hasData = false;
-			child.stdout.once("data", () => { hasData = true; });
+			let stderrText = '';
+			child.stdout.once("data", () => { anyData = true; });
 			child.on("error", (error) => {
 				if (child === ytDlp) fail("yt-dlp", error);
 			});
 			child.stdin?.on?.("error", () => {});
-			child.stderr?.resume?.();
+			if (child.stderr) {
+				child.stderr.on("data", chunk => {
+					if (stderrText.length < 8192) stderrText += chunk;
+				});
+			}
 			child.on("close", (code, signal) => {
 				if (!streams.has(streamId) || child !== ytDlp) return;
 				if (code === 0) {
 					ffmpeg.stdin.end();
-				} else if (fast && !hasData) {
-					// Retry only before audio starts, so a failure cannot replay the beginning.
+				} else if (fast && !anyData) {
+					// Preserve the Music Premium evidence from the fast
+					// client before spawning the normal retry.
+					if (premiumPattern.test(stderrText)) sawPremium = true;
 					try {
 						ytDlp = spawnDownloader(false);
 						connectDownloader(ytDlp, false);
 					} catch (error) { fail("yt-dlp", error); }
 				} else {
+					// Audit a Music Premium refusal before the stream fails:
+					// only if the first client showed premium, no audio was
+					// ever produced, the track is Spotify and not a manual
+					// source override. Fire-and-forget, never blocks the skip.
+					if (sawPremium && !anyData && !premiumAudited
+						&& !record.track?.__sourceOverride
+						&& record.track?.type === 'spotify'
+						&& typeof onPremiumDetected === 'function') {
+						premiumAudited = true;
+						try { onPremiumDetected(record.owner, record.track); }
+						catch { /* audit is best-effort, never blocks the skip */ }
+					}
 					fail("yt-dlp", new Error(`sortie ${code ?? signal ?? "inconnue"}`));
 				}
 			});
@@ -324,7 +372,7 @@ export function createFirstTrackStreamManager({
 		response.once("close", () => {
 			if (!response.writableFinished) stopStream(streamId, "client_disconnected");
 		});
-		connectDownloader(ytDlp, true);
+		connectDownloader(ytDlp, !isSoundCloudTrack);
 		ffmpeg.stdout.pipe(response);
 		return record;
 	}

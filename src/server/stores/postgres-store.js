@@ -673,6 +673,53 @@ export class PostgresYouplayerStore {
 		}
 	}
 
+	// Targeted, idempotent cover backfill. The playlist row lock serializes
+	// concurrent lookups; the item content is revalidated inside the
+	// transaction, so an image appearing meanwhile is never overwritten.
+	async updatePlaylistItemArtwork(userId, playlistName, index, expectedKey, artwork) {
+		const client = await this.pool.connect();
+		try {
+			await client.query("BEGIN");
+			const playlistResult = await client.query(`
+				SELECT id
+				FROM yp_playlists
+				WHERE user_id = $1 AND name = $2
+				FOR UPDATE
+			`, [userId, normalizePlaylistName(playlistName)]);
+			if (playlistResult.rowCount === 0) {
+				throw new Error("Playlist introuvable");
+			}
+			const playlistId = playlistResult.rows[0].id;
+			const current = await client.query('SELECT data FROM yp_playlist_items WHERE playlist_id = $1 AND position = $2',
+				[playlistId, index]);
+			const item = current.rows[0]?.data;
+			if (!current.rows[0] || !Number.isInteger(index) || index < 0) {
+				await client.query("ROLLBACK");
+				return null;
+			}
+			if (expectedKey !== undefined && expectedKey !== trackLikeKey(item)) {
+				throw Object.assign(new Error('Le morceau a changé'), { statusCode: 409 });
+			}
+			if (item.type !== 'soundcloud'
+				|| (typeof item.albumCoverURL === 'string' && item.albumCoverURL)
+				|| (typeof item.thumbnail === 'string' && item.thumbnail)) {
+				await client.query("ROLLBACK");
+				return { ...item, __unchanged: true };
+			}
+			const updated = { ...item, albumCoverURL: artwork };
+			await client.query('UPDATE yp_playlist_items SET data = $3 WHERE playlist_id = $1 AND position = $2',
+				[playlistId, index, JSON.stringify(updated)]);
+			await client.query('UPDATE yp_playlists SET updated_at = now() WHERE id = $1', [playlistId]);
+			await client.query("COMMIT");
+			return { ...updated };
+		} catch (err) {
+			await client.query("ROLLBACK");
+			throw err;
+		} finally {
+			client.release();
+		}
+	}
+
 	async importPlaylistsFromDirectory(userId, playlistsDir) {
 		const files = await fs.readdir(playlistsDir).catch(() => []);
 		for (const file of files.filter((name) => name.endsWith(".json"))) {

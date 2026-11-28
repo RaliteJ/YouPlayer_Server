@@ -326,6 +326,32 @@ export class MemoryYouplayerStore {
 		return removed;
 	}
 
+	// Targeted, idempotent cover backfill: only a SoundCloud item without any
+	// existing image is touched, the expected key guards concurrent edits and
+	// an already-covered item comes back unchanged. No batch rewrite ever runs.
+	async updatePlaylistItemArtwork(userId, playlistName, index, expectedKey, artwork) {
+		const playlist = this.playlists.get(this.playlistKey(userId, playlistName));
+		if (!playlist) {
+			throw new Error("Playlist introuvable");
+		}
+		if (!Number.isInteger(index) || index < 0 || !playlist.items[index]) {
+			return null;
+		}
+		const item = playlist.items[index];
+		if (expectedKey !== undefined && expectedKey !== trackLikeKey(item)) {
+			throw Object.assign(new Error('Le morceau a changé'), { statusCode: 409 });
+		}
+		if (item.type !== 'soundcloud'
+			|| (typeof item.albumCoverURL === 'string' && item.albumCoverURL)
+			|| (typeof item.thumbnail === 'string' && item.thumbnail)) {
+			return { ...item, __unchanged: true };
+		}
+		const updated = { ...item, albumCoverURL: artwork };
+		playlist.items[index] = updated;
+		playlist.updatedAt = new Date().toISOString();
+		return { ...updated };
+	}
+
 	async importPlaylistsFromDirectory(userId, playlistsDir) {
 		const files = await fs.readdir(playlistsDir).catch(() => []);
 		for (const file of files.filter((name) => name.endsWith(".json"))) {

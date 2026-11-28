@@ -9,7 +9,8 @@
 # Versioned release tests; keep the local virtual environment ignored.
 !.gitignore
 !server/
-!server/release-channel.test.js
+!server/playlist-insertion.test.js
+!server/soundcloud.test.js
 !server/install.test.js
 !server/host-archive.test.js
 !server/release-service.test.js

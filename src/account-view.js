@@ -211,6 +211,7 @@ export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fe
             const transferMessage = document.getElementById('playlist-transfer-message');
             if (transferMessage) transferMessage.hidden = true;
             this.resetLyrics?.();
+            this.resetSoundCloudTab?.();
             this.closeSourceDialog?.();
             clearTimeout(this.releasePollTimer);
             this.releaseRequestId = null;
@@ -523,7 +524,8 @@ export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fe
                     return;
                 }
                 const reasons = { not_ready: 'Chargement échoué ou expiré', play_failed: 'Lecture impossible',
-                    media_error: 'Erreur du lecteur audio', stream_error: 'Flux audio en échec' };
+                    media_error: 'Erreur du lecteur audio', stream_error: 'Flux audio en échec',
+                    music_premium: 'YouTube Music Premium requis' };
                 if (!append) list.innerHTML = '';
                 list.insertAdjacentHTML('beforeend', data.items.map(log => {
                     const track = log.details;

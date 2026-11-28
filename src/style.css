@@ -1092,6 +1092,130 @@ li:hover {
   position: relative;
 }
 
+/* Cartes morceaux YouTube et SoundCloud : le même gabarit YouTube — visuel
+   16/9 en haut (.video-card img), titre/artiste dessous, actions ♡/⋯ en bas.
+   La carte SoundCloud n'est cliquable que si la lecture est possible. */
+.video-card.soundcloud-card {
+  cursor: default;
+}
+
+.soundcloud-card .youtube-card-copy {
+  min-width: 0;
+}
+
+/* Titre des cartes morceaux et du grand lecteur : le span porte le texte et
+   reste mesurable (inline-block, width max-content sous la contrainte du
+   conteneur), avec l'ellipse en fallback. Une classe posée JS seulement si
+   le rendu déborde ouvre le défilement horizontal. */
+.track-title {
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.track-title > span {
+  display: inline-block;
+  width: max-content;
+  max-width: 100%;
+  vertical-align: top;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.track-title.track-title-overflow > span {
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  animation: track-title-scroll var(--track-title-duration, 8s) ease-in-out infinite alternate;
+}
+
+@keyframes track-title-scroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(var(--track-title-shift, 0px)); }
+}
+
+/* Mouvement réduit : jamais d'animation, l'ellipse reprend le relais. */
+@media (prefers-reduced-motion: reduce) {
+  .track-title.track-title-overflow > span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    animation: none;
+  }
+}
+
+/* État de chargement de la carte entière pendant le téléchargement :
+   curseur d'attente et léger voile, toujours retiré en finally. */
+.video-card.soundcloud-card.soundcloud-card-loading {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.soundcloud-avatar-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  vertical-align: middle;
+  margin-right: 6px;
+}
+
+/* Artist profile photo, used by the internal profile header. */
+.soundcloud-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+/* Fallback shape outside the result cards; inside a card the square rule
+   above overrides both the image and this placeholder. */
+.soundcloud-artwork-placeholder {
+  width: 100%;
+  aspect-ratio: 16/9;
+  background: var(--bg-main);
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+}
+
+.soundcloud-avatar-placeholder {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--bg-main);
+  border: 1px solid #444;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.soundcloud-profile-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  flex-wrap: wrap;
+}
+
+.soundcloud-profile-header h2 {
+  margin: 0;
+  font-size: clamp(18px, 3vw, 24px);
+  overflow-wrap: anywhere;
+}
+
+.soundcloud-profile-header .soundcloud-avatar,
+.soundcloud-profile-header .soundcloud-avatar-placeholder {
+  width: clamp(48px, 12vw, 64px);
+  height: clamp(48px, 12vw, 64px);
+  font-size: 22px;
+}
+
 .video-card:hover {
   background-color: var(--bg-active);
   transform: translateY(-2px);
@@ -1145,7 +1269,6 @@ li:hover {
   gap: 6px;
   padding: 0 12px 12px;
 }
-.youtube-add { margin-right: auto; min-height: 44px; }
 .video-card .youtube-card-actions > button { flex-shrink: 0; }
 .video-card .youtube-card-actions .song-like,
 .video-card .youtube-options { width: 44px; height: 44px; }
@@ -1175,10 +1298,12 @@ li:hover {
 .player-controls {
   display: none;
   grid-template-columns: minmax(0, 1fr) max-content;
+  grid-template-rows: 24px auto;
   align-items: center;
   gap: 12px;
-  height: 72px;
-  padding: 8px 14px;
+  row-gap: 4px;
+  min-height: 76px;
+  padding: 2px 14px 8px;
   background: #242424;
   border-top: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.3);
@@ -1189,23 +1314,104 @@ li:hover {
   z-index: 100;
 }
 
+/* Jauge du mini-lecteur: range natif en première rangée, zone tactile
+   stable ~24px, fine au repos, épaisse avec poignée en hover/focus/drag. */
 .mini-player-progress {
   --mini-player-progress: 0%;
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  height: 2px;
-  overflow: hidden;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  width: 100%;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.mini-player-progress:disabled {
+  cursor: default;
+}
+
+.mini-player-progress::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(to right, #1ed760 var(--mini-player-progress), #555 var(--mini-player-progress));
+  background-size: 100% 100%;
+}
+
+.mini-player-progress::-moz-range-track {
+  height: 3px;
+  border-radius: 999px;
   background: #555;
 }
 
-.mini-player-progress span {
-  display: block;
-  width: var(--mini-player-progress);
-  height: 100%;
+.mini-player-progress::-moz-range-progress {
+  height: 3px;
+  border-radius: 999px;
   background: #1ed760;
-  transition: width 250ms linear;
+}
+
+.mini-player-progress::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #1ed760;
+  border: 0;
+  margin-top: -4.5px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.mini-player-progress::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #1ed760;
+  border: 0;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.mini-player-progress:not(:disabled):hover::-webkit-slider-thumb,
+.mini-player-progress:not(:disabled):focus-visible::-webkit-slider-thumb,
+.mini-player-progress:not(:disabled):active::-webkit-slider-thumb {
+  opacity: 1;
+}
+
+.mini-player-progress:not(:disabled):hover::-moz-range-thumb,
+.mini-player-progress:not(:disabled):focus-visible::-moz-range-thumb,
+.mini-player-progress:not(:disabled):active::-moz-range-thumb {
+  opacity: 1;
+}
+
+.mini-player-progress:not(:disabled):hover::-webkit-slider-runnable-track,
+.mini-player-progress:not(:disabled):focus-visible::-webkit-slider-runnable-track,
+.mini-player-progress:not(:disabled):active::-webkit-slider-runnable-track {
+  height: 6px;
+}
+
+.mini-player-progress:not(:disabled):hover::-moz-range-track,
+.mini-player-progress:not(:disabled):hover::-moz-range-progress,
+.mini-player-progress:not(:disabled):focus-visible::-moz-range-track,
+.mini-player-progress:not(:disabled):focus-visible::-moz-range-progress,
+.mini-player-progress:not(:disabled):active::-moz-range-track,
+.mini-player-progress:not(:disabled):active::-moz-range-progress {
+  height: 6px;
+}
+
+.mini-player-progress:not(:disabled):hover::-webkit-slider-thumb,
+.mini-player-progress:not(:disabled):active::-webkit-slider-thumb {
+  margin-top: -3px;
+}
+
+.mini-player-progress:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .player-controls.visible {
@@ -1470,20 +1676,68 @@ li:hover {
   min-width: 0;
 }
 
-#overlay-title,
+.now-playing-byline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+#overlay-artist {
+  min-width: 0;
+}
+
+#overlay-provider {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-main);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+#overlay-provider[hidden] {
+  display: none;
+}
+
+#overlay-provider::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+#overlay-provider[data-provider="youtube"]::before {
+  background: #ff5b65;
+}
+
+#overlay-provider[data-provider="soundcloud"]::before {
+  background: #ff8a43;
+}
+
+#overlay-provider[data-provider="spotify"]::before {
+  background: #48d77d;
+}
+
 #overlay-artist {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 17px;
 }
 
 #overlay-title {
   font-size: clamp(22px, 4dvh, 30px);
-}
-
-#overlay-artist {
-  color: var(--text-muted);
-  font-size: 17px;
+  min-width: 0;
 }
 
 .player-progress {
@@ -2335,7 +2589,7 @@ li:hover {
 
   .actions-add {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     width: 100%;
     overflow: visible;
     gap: var(--mobile-gap);
@@ -2557,11 +2811,17 @@ li:hover {
   /* --- Mini-lecteur compact --- */
   .player-controls {
     grid-template-columns: minmax(0, 1fr) max-content;
+    grid-template-rows: 20px auto;
     width: 100%;
     min-width: 0;
-    height: 62px;
-    padding: 5px var(--mobile-gutter);
+    min-height: 66px;
+    padding: 2px var(--mobile-gutter) 5px;
     gap: 8px;
+    row-gap: 3px;
+  }
+
+  .mini-player-progress {
+    height: 20px;
   }
 
   .current-track {
@@ -2646,6 +2906,22 @@ li:hover {
   .youtube-search-field { flex-wrap: wrap; }
   .youtube-search-field button { flex: 1; }
   .youtube-search-field select { flex: 1; }
+
+  /* Cartes morceaux uniquement : visuel horizontal compact en haut, texte
+     dessous — même sur mobile. Chaînes, playlists et « Importer playlist »
+     YouTube gardent le gabarit grid ci-dessus. */
+  .video-card.track-card {
+    display: block;
+    padding: 10px;
+  }
+  .video-card.track-card > img,
+  .video-card.track-card > .soundcloud-artwork-placeholder {
+    max-height: 128px;
+    border-radius: 12px;
+  }
+  .video-card.track-card .youtube-card-copy {
+    padding: 10px 2px 0;
+  }
 
 }
 
