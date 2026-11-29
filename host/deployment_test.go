@@ -20,6 +20,8 @@ type engineFixture struct {
 	refs                   images
 	fail                   string
 	volumes                string
+	recreate               bool
+	backendID              string
 }
 
 func (f *engineFixture) run(p string, a, env []string) (string, error) {
@@ -53,6 +55,10 @@ func (f *engineFixture) run(p string, a, env []string) (string, error) {
 		values := []container{}
 		for _, s := range services {
 			var c container
+			c.ID = s + "-id"
+			if s == "backend" && f.backendID != "" {
+				c.ID = f.backendID
+			}
 			c.Config.Image = f.refs[s]
 			if f.wrong {
 				c.Config.Image = "unexpected"
@@ -71,6 +77,9 @@ func (f *engineFixture) run(p string, a, env []string) (string, error) {
 	if strings.Contains(line, " up ") {
 		f.active = true
 		f.stopped = false
+		if f.recreate && strings.Contains(line, "--force-recreate") {
+			f.backendID = "new-backend-id"
+		}
 	}
 	for _, arg := range a {
 		if arg == "down" || arg == "rm" || arg == "build" || arg == "--volumes" {
@@ -127,6 +136,22 @@ func TestDeployment(t *testing.T) {
 			}
 		})
 	}
+}
+func TestConfigureRejectsUnchangedBackend(t *testing.T) {
+	root := t.TempDir()
+	must(t, prepareEnvironment(root, "synthetic", "synthetic-password"))
+	d, err := newDeployment(root, configuration{"podman", project, "linux/" + runtime.GOARCH})
+	must(t, err)
+	f := &engineFixture{active: true, refs: sample("v1.0.0", 1).Platforms["linux/amd64"]}
+	d.run = f.run
+	if code(d.configure(f.refs)) != "deployment-changed" {
+		t.Fatal("unchanged backend was accepted as configured")
+	}
+	if !strings.Contains(strings.Join(f.calls, "\n"), "up -d --no-build --force-recreate") {
+		t.Fatal("configuration did not recreate the dependency chain", f.calls)
+	}
+	f.recreate = true
+	must(t, d.configure(f.refs))
 }
 func TestEnvironmentAndLogs(t *testing.T) {
 	root := t.TempDir()

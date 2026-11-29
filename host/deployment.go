@@ -191,6 +191,7 @@ func (d *deployment) assertFresh() error {
 }
 
 type container struct {
+	ID     string `json:"Id"`
 	Config struct {
 		Image  string
 		Labels map[string]string
@@ -351,5 +352,19 @@ func (d *deployment) configure(refs images) error {
 	if err := d.selectImages(refs); err != nil {
 		return err
 	}
-	return d.compose("up", "-d", "--no-build", "--no-deps", "--force-recreate", "backend")
+	before, err := d.inspect()
+	if err != nil {
+		return err
+	}
+	if err := d.compose("up", "-d", "--no-build", "--force-recreate"); err != nil {
+		return err
+	}
+	after, err := d.inspect()
+	if err != nil {
+		return err
+	}
+	if after["backend"].ID == before["backend"].ID {
+		return failure("deployment-changed")
+	}
+	return nil
 }
