@@ -225,10 +225,21 @@ test('admin installs a checked release explicitly and sees rollback on mobile an
   await app.locals.youplayerStore.createUser({ pseudo, password: 'synthetic-admin-password', role: 'admin' });
   let state = { online: true, phase: 'idle', installedVersion: 'v1.0.0', canInstall: false };
   const actions = [];
+  let configValues;
   try {
     await page.setRequestInterception(true);
     page.on('request', request => {
       const route = new URL(request.url()).pathname;
+      if (route === '/admin/config') {
+        if (request.method() === 'POST') {
+          configValues = JSON.parse(request.postData()).values;
+          return void request.respond({ status: 202, contentType: 'application/json', body: JSON.stringify({ requestId: 'config-request' }) });
+        }
+        return void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({
+          keys: { YOUPLAYER_LOG_LEVEL: true, YOUPLAYER_SESSION_SECRET: true },
+          phase: configValues ? 'configured' : 'idle', requestId: configValues ? 'config-request' : null
+        }) });
+      }
       if (route.startsWith('/admin/releases')) {
         if (request.method() === 'POST') {
           const action = route.split('/').at(-1);
@@ -250,6 +261,12 @@ test('admin installs a checked release explicitly and sees rollback on mobile an
     }, pseudo);
     await page.reload({ waitUntil: 'networkidle0' });
     await page.waitForFunction(() => document.getElementById('admin-release-local').textContent.includes('v1.0.0'));
+    await page.waitForSelector('#admin-config-fields input[name="YOUPLAYER_LOG_LEVEL"]');
+    assert.equal(await page.$eval('#admin-config-fields input[name="YOUPLAYER_SESSION_SECRET"]', el => el.value), '');
+    await page.type('#admin-config-fields input[name="YOUPLAYER_LOG_LEVEL"]', 'debug');
+    await page.click('#admin-config-form button[type="submit"]');
+    await page.waitForFunction(() => document.getElementById('admin-config-status').textContent.includes('appliquée'));
+    assert.deepEqual(configValues, { YOUPLAYER_LOG_LEVEL: 'debug' });
     assert.deepEqual(actions, []);
     assert.equal(await page.$eval('#admin-release-install', el => el.disabled), true);
     await page.click('#admin-release-check');
@@ -359,7 +376,7 @@ test('an automatically skipped broken audio file appears on the admin unplayable
                 body: JSON.stringify({ pseudo, password: 'password123' }) });
             if (!response.ok) throw new Error('Fixture login failed');
         }, pseudo);
-        await page.reload({ waitUntil: 'networkidle0' });
+        await page.reload({ waitUntil: 'load' });
         return page;
     };
     try {

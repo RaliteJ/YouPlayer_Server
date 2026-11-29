@@ -66,6 +66,22 @@ export function registerReleaseRoutes(app, { requireAdmin, status = createReleas
     res.set('Cache-Control', 'no-store');
     res.json({ ...status.snapshot(), deployment: await control.status() });
   });
+  app.get('/admin/config', requireAdmin, authenticatedAdmin, async (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const deployment = await control.status();
+    if (!deployment?.online || !deployment.configAvailable) return res.status(503).json({ error: 'Service hôte à mettre à jour pour modifier la configuration.' });
+    res.json({ keys: deployment.configKeys, phase: deployment.phase, requestId: deployment.requestId, failure: deployment.failure });
+  });
+  app.post('/admin/config', requireAdmin, authenticatedAdmin, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const job = await control.request('config', null, req.body?.values);
+      await recordAction(req, 'admin.config.update', 'configuration', job.id);
+      res.status(202).json({ requestId: job.id });
+    } catch (error) {
+      res.status(error.statusCode || 503).json({ error: 'Configuration indisponible ou valeurs invalides.' });
+    }
+  });
   for (const action of ['check', 'install']) app.post(`/admin/releases/${action}`, requireAdmin, authenticatedAdmin, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {

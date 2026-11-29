@@ -484,6 +484,7 @@ export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fe
             async fetchAdminData() {
                 if (this.currentUser?.role !== 'admin') return;
             if (this.adminReleaseStatus) await this.fetchReleaseStatus();
+            if (this.adminConfigFields) await this.fetchAdminConfig();
 
             const [users, events, logs, integrations] = await Promise.all([
                 this.apiFetch('/admin/users'),
@@ -546,6 +547,81 @@ export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fe
                 this.unplayableLoading = false;
                 refresh.disabled = more.disabled = false;
             }
+        },
+
+        async fetchAdminConfig() {
+            if (this.currentUser?.role !== 'admin') return;
+            try {
+                const response = await fetchImpl(`${API_URL}/admin/config`, { credentials: 'include', signal: AbortSignal.timeout(10000) });
+                if (response.status === 503) { this.adminConfigForm.querySelector('button[type="submit"]').disabled = true; this.adminConfigStatus.textContent = 'Mettez à jour le service hôte et le Compose depuis l’archive de release pour modifier la configuration.'; return; }
+                if (!response.ok) throw new Error('Configuration unavailable');
+                this.adminConfigForm.querySelector('button[type="submit"]').disabled = false;
+                const data = await response.json();
+                if (this.currentUser?.role !== 'admin') return;
+                this.adminConfigFields.replaceChildren();
+                for (const [name, present] of Object.entries(data.keys || {}).sort(([a], [b]) => a.localeCompare(b))) {
+                    const row = document.createElement('div');
+                    const label = document.createElement('label');
+                    label.textContent = `${name} (${present ? 'renseignée' : 'vide'})`;
+                    const input = document.createElement('input');
+                    input.type = 'password'; input.name = name; input.autocomplete = 'new-password';
+                    input.placeholder = 'Laisser vide pour conserver';
+                    label.append(input);
+                    const clear = document.createElement('label');
+                    const checkbox = document.createElement('input');
+                    checkbox.type = 'checkbox'; checkbox.name = `clear:${name}`;
+                    clear.append(checkbox, ' Effacer la valeur');
+                    row.append(label, clear);
+                    this.adminConfigFields.append(row);
+                }
+                this.adminConfigStatus.textContent = 'Configuration chargée. Les valeurs secrètes ne sont pas affichées.';
+            } catch { this.adminConfigStatus.textContent = 'Configuration indisponible.'; }
+        },
+
+        async saveAdminConfig(event) {
+            event.preventDefault();
+            if (this.currentUser?.role !== 'admin') return;
+            const form = this.adminConfigForm;
+            const values = {};
+            for (const input of this.adminConfigFields.querySelectorAll('input[type="password"]')) {
+                const clear = form.elements.namedItem(`clear:${input.name}`);
+                if (clear?.checked) values[input.name] = null;
+                else if (input.value) values[input.name] = input.value;
+            }
+            if (!Object.keys(values).length) { this.adminConfigStatus.textContent = 'Aucune modification à appliquer.'; return; }
+            const button = form.querySelector('button[type="submit"]');
+            button.disabled = true;
+            this.adminConfigStatus.textContent = 'Enregistrement en cours…';
+            try {
+                const response = await fetchImpl(`${API_URL}/admin/config`, {
+                    method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ values }), signal: AbortSignal.timeout(10000)
+                });
+                if (!response.ok) throw new Error('Configuration rejected');
+                const { requestId } = await response.json();
+                for (const input of this.adminConfigFields.querySelectorAll('input[type="password"]')) input.value = '';
+                const until = Date.now() + 180000;
+                while (Date.now() < until && this.currentUser?.role === 'admin') {
+                    await new Promise(resolve => setTimeout(resolve, 2000));
+                    try {
+                        const statusResponse = await fetchImpl(`${API_URL}/admin/config`, { credentials: 'include', signal: AbortSignal.timeout(10000) });
+                        if (statusResponse.status === 401 && Object.hasOwn(values, 'YOUPLAYER_SESSION_SECRET')) {
+                            this.adminConfigStatus.textContent = 'La session a expiré après le changement du secret. Reconnectez-vous pour vérifier la configuration.';
+                            return;
+                        }
+                        if (!statusResponse.ok) continue;
+                        const state = await statusResponse.json();
+                        if (state.requestId !== requestId || state.phase === 'configuring') continue;
+                        if (state.phase !== 'configured') throw new Error('Configuration failed');
+                        form.reset();
+                        await this.fetchAdminConfig();
+                        this.adminConfigStatus.textContent = 'Configuration appliquée.';
+                        return;
+                    } catch (error) { if (error.message === 'Configuration failed') throw error; }
+                }
+                this.adminConfigStatus.textContent = 'Opération toujours en cours ; actualisez ce panneau pour vérifier.';
+            } catch { this.adminConfigStatus.textContent = 'Configuration non appliquée. Vérifiez l’état du service avant de réessayer.'; }
+            finally { button.disabled = false; }
         },
 
         async fetchReleaseStatus(check = false) {
@@ -612,7 +688,7 @@ export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fe
         },
 
         renderReleaseDeployment(data) {
-            const busy = ['checking', 'downloading', 'installing', 'verifying', 'rolling-back'].includes(data.phase);
+            const busy = ['checking', 'downloading', 'installing', 'verifying', 'rolling-back', 'configuring'].includes(data.phase);
             const pending = Boolean(this.releaseRequestId && this.releaseRequestId !== data.requestId);
             this.releaseDeployment = { ...data, busy };
             this.renderReleaseNotes(data.latestVersion);
@@ -623,6 +699,7 @@ export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fe
                 verifying: 'Vérification du démarrage…', installed: 'La nouvelle version est installée. Rechargez la page.',
                 'rolling-back': 'Rétablissement de la version précédente…',
                 'rolled-back': 'La mise à jour a échoué. La version précédente a été rétablie.',
+                configuring: 'Application de la configuration…', configured: 'Configuration appliquée.',
                 failed: 'La mise à jour n’a pas abouti. Vérifiez à nouveau ou consultez le diagnostic sur le serveur.',
                 'recovery-required': 'Le rétablissement a échoué. Une intervention sur le serveur est nécessaire.'
             };

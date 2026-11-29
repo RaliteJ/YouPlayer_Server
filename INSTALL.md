@@ -57,6 +57,14 @@ créer un compte **user** pour la musique. Le certificat initial est autosigné 
 configurer un certificat adapté avant un usage public.
 
 La version et les mises à jour sont dans **Admin → Intégrations → Version du serveur**.
+La configuration de la release se modifie dans **Admin → Intégrations → Configuration locale**.
+Les valeurs existantes restent masquées : saisir uniquement celles à remplacer, puis
+cliquer sur **Enregistrer et appliquer**. Le service hôte conserve `.env` privé,
+recrée le backend et vérifie sa santé. En cas d'échec, il rétablit l'ancien fichier
+et redémarre avec les anciens réglages. `COMPOSE_PROJECT_NAME` est l'identité fixe
+de l'installation. Le pseudo et le mot de passe du premier admin ne changent pas
+un compte existant ; utiliser l'onglet **Comptes** pour cela. Changer
+`YOUPLAYER_SESSION_SECRET` déconnecte les utilisateurs.
 Le service ne consulte pas GitHub au démarrage et n’installe rien spontanément.
 
 ## Exploitation
