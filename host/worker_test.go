@@ -33,6 +33,7 @@ func (d *fakeDeployment) call(s string) error {
 func (d *fakeDeployment) assertCurrent(images) error  { return d.call("current") }
 func (d *fakeDeployment) pull(images) error           { return d.call("pull") }
 func (d *fakeDeployment) activate(images, bool) error { return d.call("activate") }
+func (d *fakeDeployment) configure(images) error      { return d.call("configure") }
 func (d *fakeDeployment) healthy(images) error        { return d.call("healthy") }
 func (d *fakeDeployment) resume(images) error         { return d.call("resume") }
 func workerFixture(t *testing.T) (*worker, *fakeDeployment, ed25519.PrivateKey) {
@@ -49,7 +50,7 @@ func workerFixture(t *testing.T) (*worker, *fakeDeployment, ed25519.PrivateKey) 
 }
 func submit(t *testing.T, w *worker, action, id string) {
 	t.Helper()
-	must(t, writeJSON(filepath.Join(w.root, ".updates/requests/release.json"), job{"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", action, id}))
+	must(t, writeJSON(filepath.Join(w.root, ".updates/requests/release.json"), job{ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", Action: action, CandidateID: id}))
 	must(t, w.tick())
 }
 func TestWorkerInstall(t *testing.T) {

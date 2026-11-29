@@ -180,7 +180,7 @@ func composeEnvironment(root string, inherited []string) ([]string, error) {
 		}
 	}
 	for k, v := range local {
-		if strings.HasPrefix(k, "YOUPLAYER_") {
+		if strings.HasPrefix(k, "YOUPLAYER_") || strings.HasPrefix(k, "FIRST_TRACK_") {
 			env = append(env, k+"="+v)
 		}
 	}

@@ -347,3 +347,9 @@ func (d *deployment) activate(refs images, first bool) error {
 	}
 	return d.compose(append(a, services...)...)
 }
+func (d *deployment) configure(refs images) error {
+	if err := d.selectImages(refs); err != nil {
+		return err
+	}
+	return d.compose("up", "-d", "--no-build", "--no-deps", "--force-recreate", "backend")
+}

@@ -143,6 +143,9 @@ const App = {
         this.adminReleaseStatus = document.getElementById('admin-release-status');
         this.adminReleaseCheck = document.getElementById('admin-release-check');
         this.adminReleaseInstall = document.getElementById('admin-release-install');
+        this.adminConfigForm = document.getElementById('admin-config-form');
+        this.adminConfigFields = document.getElementById('admin-config-fields');
+        this.adminConfigStatus = document.getElementById('admin-config-status');
         this.passwordChangeForm = document.getElementById('password-change-form');
         this.passwordChangeMessage = document.getElementById('password-change-message');
         this.spotifySettingsStatus = document.getElementById('spotify-settings-status');
@@ -324,6 +327,7 @@ const App = {
         if (this.adminIntegrationCheck) this.adminIntegrationCheck.onclick = () => this.checkIntegrations();
         if (this.adminReleaseCheck) this.adminReleaseCheck.onclick = () => this.fetchReleaseStatus(true);
         if (this.adminReleaseInstall) this.adminReleaseInstall.onclick = () => this.installRelease();
+        if (this.adminConfigForm) this.adminConfigForm.onsubmit = (event) => this.saveAdminConfig(event);
         if (this.passwordChangeForm) {
             this.passwordChangeForm.onsubmit = (e) => this.changeOwnPassword(e);
         }

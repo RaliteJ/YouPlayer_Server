@@ -14,6 +14,7 @@ type deployer interface {
 	assertCurrent(images) error
 	pull(images) error
 	activate(images, bool) error
+	configure(images) error
 	healthy(images) error
 	resume(images) error
 }
@@ -26,19 +27,21 @@ type transaction struct {
 	Candidate envelope       `json:"candidate"`
 }
 type status struct {
-	Phase            string  `json:"phase"`
-	InstalledVersion string  `json:"installedVersion"`
-	LatestVersion    *string `json:"latestVersion"`
-	CheckedAt        *string `json:"checkedAt"`
-	CandidateID      *string `json:"candidateId"`
-	Failure          *string `json:"failure"`
-	RequestID        *string `json:"requestId"`
-	Heartbeat        int64   `json:"heartbeat"`
+	Phase            string          `json:"phase"`
+	InstalledVersion string          `json:"installedVersion"`
+	LatestVersion    *string         `json:"latestVersion"`
+	CheckedAt        *string         `json:"checkedAt"`
+	CandidateID      *string         `json:"candidateId"`
+	Failure          *string         `json:"failure"`
+	RequestID        *string         `json:"requestId"`
+	Heartbeat        int64           `json:"heartbeat"`
+	ConfigKeys       map[string]bool `json:"configKeys,omitempty"`
 }
 type job struct {
-	ID          string `json:"id"`
-	Action      string `json:"action"`
-	CandidateID string `json:"candidateId"`
+	ID          string             `json:"id"`
+	Action      string             `json:"action"`
+	CandidateID string             `json:"candidateId"`
+	Values      map[string]*string `json:"values,omitempty"`
 }
 type worker struct {
 	root          string
@@ -63,6 +66,7 @@ func (w *worker) publish() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.state.Heartbeat = w.now().UnixMilli()
+	w.state.ConfigKeys, _ = configKeys(w.root)
 	return writeJSON(filepath.Join(w.root, ".updates/status/release.json"), w.state)
 }
 func (w *worker) change(fn func(*status)) error {
@@ -101,6 +105,13 @@ func (w *worker) rollback(previous installedState, recovery bool) error {
 	return w.change(func(s *status) { s.InstalledVersion = m.Version; s.Phase = "rolled-back" })
 }
 func (w *worker) initialize() error {
+	_, backupErr := os.Stat(w.host("config-backup"))
+	if backupErr != nil && !errors.Is(backupErr, os.ErrNotExist) {
+		return backupErr
+	}
+	if err := restoreConfigBackup(w.root); err != nil {
+		return err
+	}
 	if err := readJSON(w.host("release-state.json"), 128*1024, &w.installed); err != nil {
 		return err
 	}
@@ -121,6 +132,11 @@ func (w *worker) initialize() error {
 	if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	if backupErr == nil {
+		if err = w.deployment.configure(m.Platforms[w.config.Platform]); err != nil {
+			return w.fail(failure("rollback-failed"), "recovery-required")
+		}
+	}
 	if err = w.deployment.resume(m.Platforms[w.config.Platform]); err != nil {
 		return w.fail(err, "recovery-required")
 	}
@@ -128,10 +144,10 @@ func (w *worker) initialize() error {
 }
 func readJob(file string) (job, error) {
 	var j job
-	if err := readJSON(file, 1024, &j); err != nil {
+	if err := readJSON(file, 16384, &j); err != nil {
 		return j, err
 	}
-	if !regexp.MustCompile(`^[a-f0-9-]{36}$`).MatchString(j.ID) || (j.Action != "check" && j.Action != "install") || j.Action == "install" && !digestPattern.MatchString(j.CandidateID) {
+	if !regexp.MustCompile(`^[a-f0-9-]{36}$`).MatchString(j.ID) || (j.Action != "check" && j.Action != "install" && j.Action != "config") || j.Action == "install" && !digestPattern.MatchString(j.CandidateID) || j.Action == "config" && (len(j.Values) == 0 || len(j.Values) > 64) {
 		return j, failure("invalid-request")
 	}
 	return j, nil
@@ -163,11 +179,45 @@ func (w *worker) tick() error {
 	err = w.process(j)
 	if err != nil {
 		w.candidate = nil
+		if code(err) == "rollback-failed" {
+			return w.fail(err, "recovery-required")
+		}
 		return w.fail(err, "failed")
 	}
 	return w.publish()
 }
 func (w *worker) process(j job) error {
+	if j.Action == "config" {
+		if _, err := configKeys(w.root); err != nil {
+			return err
+		}
+		refs, err := w.refs(w.installed)
+		if err != nil {
+			return err
+		}
+		if err = w.deployment.assertCurrent(refs); err != nil {
+			return err
+		}
+		if err = w.phase("configuring"); err != nil {
+			return err
+		}
+		if err = applyConfig(w.root, j.Values); err != nil {
+			return err
+		}
+		if err = w.deployment.configure(refs); err == nil {
+			err = w.deployment.healthy(refs)
+		}
+		if err != nil {
+			if restoreConfigBackup(w.root) != nil || w.deployment.configure(refs) != nil || w.deployment.healthy(refs) != nil {
+				return failure("rollback-failed")
+			}
+			return err
+		}
+		if err = removeDurable(w.host("config-backup")); err != nil {
+			return err
+		}
+		return w.phase("configured")
+	}
 	if j.Action == "check" {
 		w.candidate = nil
 		if err := w.change(func(s *status) { s.CandidateID = nil; s.LatestVersion = nil; s.Phase = "checking" }); err != nil {

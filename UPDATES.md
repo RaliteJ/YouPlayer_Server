@@ -2,6 +2,13 @@
 
 ## Depuis l’interface admin
 
+Pour modifier la configuration locale d'une installation de release, ouvrir
+**Admin → Intégrations → Configuration locale**. Les secrets ne sont jamais
+renvoyés au navigateur. L'application des changements recrée le backend et
+conserve une copie privée de `.env` jusqu'à la vérification de santé. Une erreur
+restaure l'ancien fichier et les anciens réglages. Le nom du projet Compose
+reste fixe pour préserver les volumes de l'installation.
+
 Pour une installation issue de l’archive de release :
 
 1. Ouvrir **Admin → Intégrations → Version du serveur**.
@@ -16,8 +23,8 @@ mise à jour majeure se traite dans le projet avant publication d’une version.
 
 ## Installation et récupération
 
-Le service utilisateur `youplayer-updates.service` reçoit uniquement les actions
-`check` et `install`, par fichiers partagés. Les routes sont réservées aux sessions
+Le service utilisateur `youplayer-updates.service` reçoit les actions
+`check`, `install` et `config`, par fichiers partagés. Les routes sont réservées aux sessions
 admin et bénéficient du contrôle d’origine du serveur. Le navigateur ne choisit
 ni une commande, ni une URL, ni une image : il transmet l’identifiant de la version
 qui vient d’être vérifiée. Cette proposition expire après trente minutes.
@@ -111,6 +118,13 @@ Ces commandes ne produisent pas à elles seules une release signée et ne lancen
 pas d’installation. Le service hôte et le Compose ne se mettent pas à jour via
 les images : une installation antérieure utilisant Node doit faire l’objet d’une
 migration explicite, avec conservation de `.env`, de l’état et des volumes.
+Cette règle s'applique aussi à la nouvelle interface de configuration : sur une
+installation déjà en place, mettre à jour l'image backend ne remplace ni le binaire
+`bin/youplayer-host-linux-*` ni `docker-compose.release.yml`. Ces deux fichiers
+doivent être migrés depuis l'archive vérifiée de la même release avant d'utiliser
+**Enregistrer et appliquer**. Garder une copie des anciens fichiers, arrêter puis
+redémarrer `youplayer-updates.service`, et vérifier sa santé. Ne pas relancer
+`install.sh` sur une installation existante et ne pas supprimer les volumes.
 
 La distribution n’embarque ni `.env`, ni données, ni médias, ni clé privée, ni journaux.
 La première publication et l’installation sur une machine vierge doivent être
