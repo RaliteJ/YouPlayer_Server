@@ -377,6 +377,10 @@ test('an automatically skipped broken audio file appears on the admin unplayable
             if (!response.ok) throw new Error('Fixture login failed');
         }, pseudo);
         await page.reload({ waitUntil: 'load' });
+        await page.waitForFunction(async expected => {
+            const { App } = await import(document.querySelector('script[type="module"]').src);
+            return App.currentUser?.pseudo === expected && !App.restoringPlayback;
+        }, {}, pseudo);
         return page;
     };
     try {
