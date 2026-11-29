@@ -107,13 +107,14 @@ function premiumError() {
 
 test('download_spotify: premium after all YouTube attempts triggers the audit callback once', async () => {
     let auditCalls = [];
-    const resolveTrack = async () => ({ id: 'yt-video-1' });
+    let resolverCall = 0;
+    const resolveTrack = async () => ({ id: `yt-video-${++resolverCall}` });
     const downloadYoutube = async () => { throw premiumError(); };
     const song = { type: 'spotify', title: 'T', artist: 'A' };
     await assert.rejects(
         download_spotify(['url', 'cache-id'], 'session', song,
             { resolveTrack, downloadYoutube, onPremiumAudit: (sc) => { auditCalls.push(sc); } }),
-        error => error === premiumError() || error.message.includes('Premium'),
+        error => error.message.includes('Premium') || error.message.includes('premium'),
         'three premium failures call the audit then propagate the error');
     assert.equal(auditCalls.length, 1, 'the audit fires exactly once');
     assert.equal(auditCalls[0].type, 'spotify', 'the audit receives the song');
@@ -154,9 +155,10 @@ test('download_spotify: premium then resolver exhausted still audits', async () 
 
 test('download_spotify: non-premium errors never trigger the audit', async () => {
     let auditCalls = 0;
+    let resolverCall = 0;
     const networkError = new Error('Connection reset by peer');
     networkError.stderr = 'ERROR: unable to download video';
-    const resolveTrack = async () => ({ id: 'yt-video-1' });
+    const resolveTrack = async () => ({ id: `yt-video-${++resolverCall}` });
     const downloadYoutube = async () => { throw networkError; };
     await assert.rejects(
         download_spotify(['url', 'cache-id'], 'session', { type: 'spotify', title: 'T', artist: 'A' },
@@ -167,7 +169,8 @@ test('download_spotify: non-premium errors never trigger the audit', async () =>
 });
 
 test('download_spotify: without a callback the premium error still propagates', async () => {
-    const resolveTrack = async () => ({ id: 'yt-video-1' });
+    let resolverCall = 0;
+    const resolveTrack = async () => ({ id: `yt-video-${++resolverCall}` });
     const downloadYoutube = async () => { throw premiumError(); };
     await assert.rejects(
         download_spotify(['url', 'cache-id'], 'session', { type: 'spotify', title: 'T', artist: 'A' },

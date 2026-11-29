@@ -88,7 +88,7 @@ test('mixed results keep video and playlist behaviour and malformed entries are 
 	await view.searchYoutube();
 	const html = view.ytResults.innerHTML;
 	assert.match(html, /data-kind="video"/);
-	assert.match(html, /youtube-add/);
+	assert.match(html, /youtube-options/);
 	assert.match(html, /import-youtube-playlist/);
 	assert.match(html, /legacy12345/, 'a kind-less videoId still renders a playable video card');
 	assert.doesNotMatch(html, /UCshort/, 'an invalid channel id never renders');

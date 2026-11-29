@@ -273,7 +273,7 @@ const STATIC_FILE_ALLOWLIST = new Map([
 ]);
 
 app.get(Array.from(STATIC_FILE_ALLOWLIST.keys()), (req, res) => {
-	res.sendFile(path.join(ROOT_DIR, STATIC_FILE_ALLOWLIST.get(req.path)));
+	res.sendFile(path.join(ROOT_DIR, STATIC_FILE_ALLOWLIST.get(req.path)), { dotfiles: 'allow' });
 });
 function sendJsonError(res, err, fallbackMessage = "Erreur serveur", fallbackStatus = 500) {
 	const status = Number.isInteger(err?.statusCode) ? err.statusCode : fallbackStatus;

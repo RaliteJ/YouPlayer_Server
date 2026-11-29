@@ -1099,6 +1099,11 @@ li:hover {
   cursor: default;
 }
 
+.soundcloud-card > .soundcloud-artwork,
+.soundcloud-card > .soundcloud-artwork-placeholder {
+  max-height: 128px;
+}
+
 .soundcloud-card .youtube-card-copy {
   min-width: 0;
 }
@@ -2152,6 +2157,12 @@ li:hover {
 #admin-unplayable-list li {
   display: block;
   overflow-wrap: anywhere;
+}
+
+#admin-unplayable-list strong {
+  color: var(--text-main);
+  font-size: 15px;
+  font-weight: 600;
 }
 
 .admin-users-list {

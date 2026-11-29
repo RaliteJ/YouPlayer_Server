@@ -1167,7 +1167,7 @@ export function registerPlaybackRoutes(app, {
 		if (body.arg !== undefined || body.playlist !== undefined || body.collection !== undefined
 			|| body.index !== undefined || body.key !== undefined || body.collectionIndex !== undefined
 			|| (body.enqueue !== undefined && typeof body.enqueue !== 'boolean')
-			|| (body.controlled !== undefined && typeof body.controlled !== 'boolean')) {
+			|| body.controlled !== undefined) {
 			throw new RequestValidationError('Chanson SoundCloud invalide', 400);
 		}
 		const enqueue = body.enqueue === true;

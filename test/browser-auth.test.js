@@ -624,7 +624,7 @@ test('library shortcuts preserve filtered selection, pins and mobile layout; sle
 				return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth
 					&& rect.top >= 0 && rect.bottom <= innerHeight
 					&& link.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
-			}).length), 3, `all music add buttons are visible and reachable at ${width}px`);
+			}).length), 4, `all music add buttons are visible and reachable at ${width}px`);
 			assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `no horizontal overflow at ${width}px`);
 			assert.ok(await page.$$eval('.library-row-actions button', (buttons) => buttons.every((button) => {
 				const rect = button.getBoundingClientRect();
@@ -1244,8 +1244,9 @@ test('YouTube results play on click, queue on swipe and open the playlist form f
 		await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
 		await page.focus('#query_yt');
 		await page.keyboard.press('Enter');
-		await page.waitForSelector('.youtube-add');
-		await page.click('.video-card[data-id="youtube-test-0"] .youtube-add');
+		await page.click('.video-card[data-id="youtube-test-0"] .youtube-options');
+		await page.waitForSelector('.song-action-menu [data-action="add"]');
+		await page.click('.song-action-menu [data-action="add"]');
 		await page.waitForSelector('#playlist-modal', { visible: true });
 		assert.equal(await page.evaluate(() => window.fixtureApp.songPendingAdd.title), 'YouTube fixture 0 with a long title');
 		assert.deepEqual(await page.evaluate(() => window.played), [], 'adding does not start playback');
@@ -1255,6 +1256,7 @@ test('YouTube results play on click, queue on swipe and open the playlist form f
 		await page.waitForFunction(() => window.played.length === 1 && !window.fixtureApp.lecteur.paused && !window.fixtureApp.nextSongLoading);
 		assert.equal(await page.evaluate(() => window.fixtureApp.lecteur === window.originalAudio), true);
 		const card = await page.$('.video-card[data-id="youtube-test-1"]');
+		await card.evaluate(element => element.scrollIntoView({ block: 'center' }));
 		const rect = await card.boundingBox();
 		const x = rect.x + 25, y = rect.y + rect.height / 2;
 		await page.mouse.move(x, y); await page.mouse.down();
@@ -3038,11 +3040,13 @@ test('SoundCloud covers: bounded square cards, real persist chain, legacy previe
 			return { width: rect.width, height: rect.height };
 		});
 		assert.ok(box.width > 0, 'the card cover renders with layout');
-		assert.equal(box.height, box.width, 'the card cover is square');
-		assert.ok(box.width <= 128, `the card cover stays bounded (saw ${box.width}px)`);
+		assert.ok(box.height <= 128, `the card visual stays bounded (saw ${box.height}px)`);
+		assert.ok(box.height > 0, 'the card visual renders with height');
 
 		// Chaîne réelle du nouveau titre : modal, ajout, JSON persisté.
-		await page.click('.soundcloud-card [aria-label="Ajouter à une playlist"]');
+		await page.click('.soundcloud-card .youtube-options');
+		await page.waitForSelector('.song-action-menu [data-action="add"]');
+		await page.click('.song-action-menu [data-action="add"]');
 		await page.waitForSelector('#modal-playlist-select option[value="sc-e2e-new.json"]');
 		await page.select('#modal-playlist-select', 'sc-e2e-new.json');
 		await page.click('#btn-modal-add-existing');

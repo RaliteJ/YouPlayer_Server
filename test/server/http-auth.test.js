@@ -942,6 +942,7 @@ test('SoundCloud additions follow the YouTube queue actions: play now, play next
 	const client = createClient();
 	const stranger = createClient();
 	const playlist = 'sc-queue-actions.json';
+	await login(client);
 	for (let i = 0; i < 2; i++) {
 		const url = `sc-actions-${i}.mp3`;
 		await writeFile(path.join(tempRoot, 'local_song', url), 'audio');
@@ -952,7 +953,6 @@ test('SoundCloud additions follow the YouTube queue actions: play now, play next
 	// Unauthenticated sessions never queue SoundCloud material.
 	const song = { type: 'soundcloud', title: 'La miss', artist: 'JuL', url: 'https://soundcloud.com/jul/la-miss' };
 	assert.equal((await stranger.request('/add_song_ecoute', { method: 'POST', body: { song, enqueue: true } })).status, 401);
-	await login(client);
 	await client.request('/playlist_used', { method: 'POST', body: { arg: [playlist], random: false } });
 	assert.equal((await client.request('/next_song')).body.currentId, 0, 'A plays');
 
@@ -1155,7 +1155,7 @@ test('the SoundCloud cover backfill completes legacy items idempotently and per 
 	});
 	await login(stranger, 'sc-backfill-other', 'synthetic-password123');
 	const foreign = await stranger.request('/soundcloud/artwork/backfill', {
-		method: 'POST', body: { items: [{ playlist: 'sc-backfilled.json', index: 0, key }] }]
+		method: 'POST', body: { items: [{ playlist: 'sc-backfilled.json', index: 0, key }] }
 	});
 	assert.equal(foreign.status, 200, 'the answer never mentions another account playlist');
 	assert.deepEqual(foreign.body.results, [{
@@ -1181,13 +1181,13 @@ test('a persisted SoundCloud playlist track is re-downloaded into the private se
 	const client = createClient();
 	await login(client, 'user');
 	const playlist = 'sc-redownload.json';
-	// One local track plays first; the persisted SoundCloud track stays queued.
+	// New playlist items are prepended, so add SoundCloud before the local track.
+	assert.equal((await client.request('/update_playlist', {
+		method: 'POST', body: { arg: { playlist, song: { type: 'soundcloud', title: 'La décennie', artist: 'JuL', url: 'https://soundcloud.com/jul/la-decennie' } } }
+	})).status, 200);
 	await writeFile(path.join(tempRoot, 'local_song', 'sc-redownload-a.mp3'), 'audio');
 	assert.equal((await client.request('/update_playlist', {
 		method: 'POST', body: { arg: { playlist, song: { type: 'local', title: 'A', url: 'sc-redownload-a.mp3' } } }
-	})).status, 200);
-	assert.equal((await client.request('/update_playlist', {
-		method: 'POST', body: { arg: { playlist, song: { type: 'soundcloud', title: 'La décennie', artist: 'JuL', url: 'https://soundcloud.com/jul/la-decennie' } } }
 	})).status, 200);
 	await client.request('/playlist_used', { method: 'POST', body: { arg: [playlist], random: false } });
 	assert.equal((await client.request('/next_song')).body.currentId, 0, 'the local track is current');
@@ -1198,7 +1198,6 @@ test('a persisted SoundCloud playlist track is re-downloaded into the private se
 		await new Promise(resolve => setTimeout(resolve, 100));
 	});
 	const cacheDir = path.join(tempRoot, 'musiq', client.sessionId());
-
 	const pending = await client.request('/play/1');
 	assert.equal(pending.status, 202);
 	assert.deepEqual(pending.body, { status: 'pending', path: '/play_status/1' });
@@ -1206,7 +1205,7 @@ test('a persisted SoundCloud playlist track is re-downloaded into the private se
 	assert.equal(stillPending.status, 202, 'the re-download stays pending and never opens an external stream');
 
 	// Once the attempt settles, the generic failure marker covers the gap.
-	slowedEnqueue.restore();
+	slowedEnqueue.mock.restore();
 	await new Promise(resolve => setTimeout(resolve, 200));
 	const failedStatus = await client.request('/play_status/1');
 	assert.equal(failedStatus.status, 502);
