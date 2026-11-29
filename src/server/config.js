@@ -84,6 +84,8 @@ export function loadServerConfig(env = process.env) {
 	const spotifyClientSecret = envSecret(env, "YOUPLAYER_SPOTIFY_CLIENT_SECRET", "SPOTIFY_CLIENT_SECRET");
 	const spotifyRedirectUri = envSecret(env, "YOUPLAYER_SPOTIFY_REDIRECT_URI", "SPOTIFY_REDIRECT_URI");
 	const spotifyConfigured = Boolean(spotifyClientId && spotifyClientSecret && spotifyRedirectUri);
+	const soundcloudClientId = envSecret(env, "YOUPLAYER_SOUNDCLOUD_CLIENT_ID", "SOUNDCLOUD_CLIENT_ID");
+	const soundcloudClientSecret = envSecret(env, "YOUPLAYER_SOUNDCLOUD_CLIENT_SECRET", "SOUNDCLOUD_CLIENT_SECRET");
 	const weakSessionSecret = !sessionSecret
 		|| sessionSecret.length < 32
 		|| /replace|change|example|local-session|dev-session|^\$\{/i.test(sessionSecret);
@@ -126,6 +128,12 @@ export function loadServerConfig(env = process.env) {
 		firstTrackStreamMaxDurationMs: envNumber(env, "FIRST_TRACK_STREAM_MAX_DURATION_MS", 2 * 60 * 60 * 1000),
 		spotifyClientId,
 		spotifyClientSecret,
-		spotifyRedirectUri
+		spotifyRedirectUri,
+		soundcloudEnabled: envFlag(env, "YOUPLAYER_SOUNDCLOUD_ENABLED", envFlag(env, "SOUNDCLOUD_ENABLED", false))
+			&& Boolean(soundcloudClientId && soundcloudClientSecret),
+		soundcloudClientId,
+		soundcloudWebSearchEnabled: envFlag(env, "YOUPLAYER_SOUNDCLOUD_WEB_SEARCH_ENABLED", false),
+		soundcloudDownloadEnabled: envFlag(env, "YOUPLAYER_SOUNDCLOUD_DOWNLOAD_ENABLED", false),
+		soundcloudClientSecret
 	};
 }

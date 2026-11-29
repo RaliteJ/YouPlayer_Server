@@ -94,6 +94,7 @@ for (const method of [
 	"createUser", "changePassword", "setUserPassword", "mergeUserInto",
 	"recordLoginEvent", "recordAuditLog", "ensurePlaylist", "appendPlaylistItems",
 	"setTrackLiked", "setPlaylistTitle", "deletePlaylist", "deletePlaylistItem", "importPlaylistsFromDirectory", "updateLibraryPreferences",
+	"updatePlaylistItemArtwork",
 	"setUserSpotifySource",
 	"saveAccountPlayback", "claimAccountPlayback"
 ]) {

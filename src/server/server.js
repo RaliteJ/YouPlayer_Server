@@ -1,6 +1,7 @@
 import { registerPlaybackRoutes } from './playback-routes.js';
 import { registerSponsorBlockRoutes } from './sponsorblock.js';
 import { registerYoutubeRoutes } from './youtube-routes.js';
+import { registerSoundCloudRoutes } from './soundcloud.js';
 import { registerHealthRoutes, checkWritableDirectories } from './health-routes.js';
 import { registerSpotifyRoutes } from './spotify-routes.js';
 import { createPlaylistAccess } from './playlist-access.js';
@@ -19,12 +20,14 @@ import session from 'express-session';
 import { RedisStore } from "connect-redis";
 import { createClient as createRedisClient } from "redis";
 import { resolveYoutubeStreamSource } from './download.js';
+import { canonicalSoundCloudTrackUrl } from './soundcloud-download.js';
 import { createFirstTrackStreamManager } from './first-track-streams.js';
 import { PLAYLISTS_DIR } from './playlist-files.js';
 import { createYouplayerStore, seedTestStore } from './youplayer-store.js';
 import { loadLocalEnv, loadServerConfig } from './config.js';
 import { logger } from './logger.js';
 import { RequestValidationError } from './validation.js';
+import { trackLikeKey } from '../client-utils.js';
 import multer from "multer"
 import path from "path";
 
@@ -62,13 +65,55 @@ const PORT = config.port;
 const AUTH_ENABLED = config.authEnabled;
 const SESSION_SECRET = config.sessionSecret;
 const firstTrackStreams = createFirstTrackStreamManager({
-	resolveSource: resolveYoutubeStreamSource,
+	resolveSource(track) {
+		// SoundCloud garde son permalink canonique nu: jamais de substitution
+		// YouTube. La configuration doit être explicitement active.
+		if (track?.type === 'soundcloud') {
+			if (config.soundcloudDownloadEnabled !== true) {
+				throw new Error('Lecture SoundCloud indisponible');
+			}
+			return canonicalSoundCloudTrackUrl(track.url);
+		}
+		return resolveYoutubeStreamSource(track);
+	},
+	onPremiumDetected: (owner, track) => {
+		recordPremiumAudit(owner?.userId, track);
+	},
 	logger,
 	startTimeoutMs: config.firstTrackStreamStartTimeoutMs,
 	maxDurationMs: config.firstTrackStreamMaxDurationMs
 });
 app.locals.firstTrackStreams = firstTrackStreams;
 
+// Shared Music Premium audit: one entry per user+track per 30 seconds,
+// across both transports (file download and relay stream). The entry
+// carries only the owner's id and the track display fields — never the
+// session id, the upstream URL, or any stderr content.
+const premiumAuditSeen = new Map();
+function recordPremiumAudit(userId, track) {
+	if (!AUTH_ENABLED || !userId) return;
+	const auditKey = `${String(userId)}:${trackLikeKey(track)}`;
+	const now = Date.now();
+	if (now - (premiumAuditSeen.get(auditKey) || 0) < 30_000) return;
+	premiumAuditSeen.set(auditKey, now);
+	if (premiumAuditSeen.size > 200) {
+		for (const [key, seen] of premiumAuditSeen) {
+			if (now - seen > 60_000) premiumAuditSeen.delete(key);
+		}
+	}
+	youplayerStore.recordAuditLog({
+		userId: String(userId),
+		action: 'playback.unplayable',
+		resourceType: 'track',
+		resourceId: trackLikeKey(track) || '',
+		details: {
+			title: String(track?.title || track?.name || 'Titre inconnu').slice(0, 500),
+			artist: String(track?.artist || '').slice(0, 250),
+			type: 'spotify',
+			reason: 'music_premium'
+		}
+	}).catch(() => {});
+}
 
 export { app };
 
@@ -228,7 +273,7 @@ const STATIC_FILE_ALLOWLIST = new Map([
 ]);
 
 app.get(Array.from(STATIC_FILE_ALLOWLIST.keys()), (req, res) => {
-	res.sendFile(path.join(ROOT_DIR, STATIC_FILE_ALLOWLIST.get(req.path)));
+	res.sendFile(path.join(ROOT_DIR, STATIC_FILE_ALLOWLIST.get(req.path)), { dotfiles: 'allow' });
 });
 function sendJsonError(res, err, fallbackMessage = "Erreur serveur", fallbackStatus = 500) {
 	const status = Number.isInteger(err?.statusCode) ? err.statusCode : fallbackStatus;
@@ -297,10 +342,13 @@ async function recordAction(req, action, resourceType = "", resourceId = "", det
 
 const playlistAccess = createPlaylistAccess({ authEnabled: AUTH_ENABLED, store: youplayerStore });
 const { validateSessionTrack, removeSongFromSessionQueue, refreshSessionTracks } = registerPlaybackRoutes(app, {
-	config, store: youplayerStore, firstTrackStreams, playlistAccess, requireAuth: requireListener, recordAction, sendJsonError
+	config, store: youplayerStore, firstTrackStreams, playlistAccess, requireAuth: requireListener, recordAction, sendJsonError,
+	recordPremiumAudit
 });
 registerSponsorBlockRoutes(app, { requireAuth: requireListener, validateSessionTrack, sendJsonError });
 registerYoutubeRoutes(app, { requireAuth: requireListener, sendJsonError, youtubeApiKey: API_KEY });
+
+registerSoundCloudRoutes(app, { config, requireAuth: requireListener });
 registerPlaylistRoutes(app, {
 	authEnabled: AUTH_ENABLED, store: youplayerStore, localSongDir: LOCAL_SONG_DIR,
 	requireAuth: requireListener, uploadLocalAudio, playlistAccess, validateSessionTrack,

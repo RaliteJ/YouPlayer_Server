@@ -177,8 +177,39 @@ export const playerView = {
 
         if (this.songTitle) this.songTitle.innerText = title;
         if (this.songArtist) this.songArtist.innerHTML = artistLinksMarkup(track) || this.escapeHtml(artist);
-        if (this.overlayTitle) this.overlayTitle.innerText = title;
+        // Grand lecteur : le titre vit dans son span mesurable (fallback au
+        // conteneur s'il manque) avec le titre complet en info-bulle; le
+        // défilement ne se recalcule que si le texte change et l'overlay est
+        // ouvert — l'ouverture suivante relance la mesure.
+        if (this.overlayTitle) {
+            const span = this.overlayTitle.firstElementChild || this.overlayTitle;
+            const textChanged = span.textContent !== title;
+            if (textChanged) {
+                span.textContent = title;
+                this.overlayTitle.title = title;
+            }
+            if (textChanged && this.nowPlayingOverlay && !this.nowPlayingOverlay.hidden) {
+                this.overlayTitle.classList.remove('track-title-overflow');
+                this.applyTrackTitleScrolling(this.nowPlayingOverlay);
+            }
+        }
         if (this.overlayArtist) this.overlayArtist.innerHTML = artistLinksMarkup(track) || this.escapeHtml(artist);
+        // Grand lecteur uniquement: badge statique du fournisseur, jamais de
+        // mini-lecteur ni d'analyse d'URL.
+        const providerBadge = this.nowPlayingOverlay?.querySelector('#overlay-provider');
+        if (providerBadge) {
+            const providerNames = { youtube: 'YouTube', soundcloud: 'SoundCloud', spotify: 'Spotify' };
+            const provider = Object.hasOwn(providerNames, track?.type) ? providerNames[track.type] : null;
+            if (provider) {
+                providerBadge.textContent = provider;
+                providerBadge.dataset.provider = track.type;
+                providerBadge.hidden = false;
+            } else {
+                providerBadge.textContent = '';
+                delete providerBadge.dataset.provider;
+                providerBadge.hidden = true;
+            }
+        }
         if (this.overlayContext) this.overlayContext.innerText = context;
         this.updateMediaMetadata(track, title);
         this.renderLikeButtons();
@@ -205,6 +236,7 @@ export const playerView = {
         this.nowPlayingClose?.focus();
         this.updateLyricsProgress?.({ force: true, instant: true });
         this.revealLyrics?.();
+        this.applyTrackTitleScrolling(this.nowPlayingOverlay);
     },
 
     closeNowPlaying() {
@@ -216,6 +248,7 @@ export const playerView = {
         this.nowPlayingOverlay.setAttribute('aria-hidden', 'true');
         document.body.classList.remove('now-playing-open');
         this.nowPlayingOpen = false;
+        this.releaseTrackTitleScrolling(this.nowPlayingOverlay);
     },
 
     bindNowPlayingSwipeToClose() {
@@ -265,10 +298,24 @@ export const playerView = {
     updatePlayerProgress() {
         const currentTime = this.playerState.currentTime || 0;
         const duration = this.playerState.duration || 0;
-        const progress = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+        const durationFinite = Number.isFinite(duration) && duration > 0;
+        const progress = durationFinite ? Math.min(100, (currentTime / duration) * 100) : 0;
         if (this.miniPlayerProgress) {
+            // Range natif en secondes, comme le grand lecteur; max/valeur
+            // restent des entiers HTML valides, et le seek exige une durée
+            // finie et un flux réellement seekable. La jauge reste lisible
+            // même désactivée.
+            const seekable = Boolean(this.activeAudioPlayer?.()?.seekable?.length);
+            this.miniPlayerProgress.max = String(durationFinite ? duration : 100);
+            this.miniPlayerProgress.value = String(durationFinite ? Math.max(0, Math.min(currentTime, duration)) : 0);
+            this.miniPlayerProgress.disabled = !(durationFinite && seekable);
             this.miniPlayerProgress.style.setProperty('--mini-player-progress', `${progress}%`);
-            this.miniPlayerProgress.setAttribute('aria-valuenow', String(Math.round(progress)));
+            if (durationFinite) {
+                this.miniPlayerProgress.setAttribute('aria-valuetext',
+                    `${this.formatPlayerTime(currentTime)} sur ${this.formatPlayerTime(duration)}`);
+            } else {
+                this.miniPlayerProgress.removeAttribute('aria-valuetext');
+            }
         }
         if (this.playerSeek) {
             this.playerSeek.max = String(duration || 100);

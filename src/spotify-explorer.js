@@ -213,9 +213,9 @@ export function createSpotifyExplorer({
 		const url = imageUrl(entity.images || []);
 		const subtitle = {
 			artist: "Artiste",
-			album: artistLinksMarkup({ spotifyArtists: entity.artists, artist: artistNames(entity.artists || []) }),
+			album: artistLinksMarkup({ spotifyArtists: entity.artists, artist: artistNames(entity.artists || []), type: "spotify" }),
 			playlist: escapeHtml(entity.owner?.display_name || "Playlist"),
-			track: artistLinksMarkup({ spotifyArtists: entity.artists, artist: artistNames(entity.artists || []) })
+			track: artistLinksMarkup({ spotifyArtists: entity.artists, artist: artistNames(entity.artists || []), type: "spotify" })
 		}[type] || "";
 
 		return `
@@ -501,7 +501,7 @@ export function createSpotifyExplorer({
 		const url = imageUrl(entity.images || entity.album?.images || []);
 		const external = entity.external_urls?.spotify || spotifyUrl(type, entity.id);
 		const subtitle = type === "track"
-			? [artistLinksMarkup({ spotifyArtists: entity.artists, artist: artistNames(entity.artists || []), title: entity.name }), escapeHtml(entity.album?.name || '')].filter(Boolean).join(" • ")
+			? [artistLinksMarkup({ spotifyArtists: entity.artists, artist: artistNames(entity.artists || []), title: entity.name, type: "spotify" }), escapeHtml(entity.album?.name || '')].filter(Boolean).join(" • ")
 			: type;
 		const addAction = type === "track"
 			? `<button class="btn-primary" type="button" data-detail-add-track="${escapeHtml(entity.id)}">Ajouter</button>`

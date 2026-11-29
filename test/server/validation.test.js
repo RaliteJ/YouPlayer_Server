@@ -99,6 +99,92 @@ test('sanitizeTrackInput canonicalizes YouTube links and rejects invalid links',
 	}), /YouTube invalide/);
 });
 
+test('sanitizeTrackInput keeps SoundCloud metadata minimal and its cover strictly CDN-only', () => {
+	// The public cover is the only persistable image; it survives sanitization.
+	const stored = sanitizeTrackInput({
+		type: 'soundcloud',
+		title: '  La miss  ',
+		artist: ' JuL ',
+		url: 'https://soundcloud.com/jul/la-miss?utm_source=x#frag',
+		album: 'Something',
+		albumCoverURL: 'https://i1-cf.sndcdn.com/artworks-000123456789-t500x500.jpg',
+		thumbnail: 'https://example.test/cover.jpg',
+		avatar: 'https://i1.sndcdn.com/avatars-incoming-t500x500.jpg',
+		artwork: 'https://i1.sndcdn.com/artworks-incoming-t500x500.jpg',
+		artwork_url: 'https://i1.sndcdn.com/artworks-incoming-original.jpg',
+		__queueId: 'queue-untrusted',
+		spotifyArtists: [{ id: 'A'.repeat(22), name: 'Not persisted' }]
+	});
+	assert.deepEqual(stored, {
+		type: 'soundcloud',
+		url: 'https://soundcloud.com/jul/la-miss',
+		title: 'La miss',
+		artist: 'JuL',
+		album: '',
+		albumCoverURL: 'https://i1-cf.sndcdn.com/artworks-000123456789-t500x500.jpg',
+		trackNumber: 0
+	});
+
+	// The other image fields never become the stored cover.
+	assert.equal(sanitizeTrackInput({
+		type: 'soundcloud', title: 'T', url: 'https://soundcloud.com/jul/la-miss',
+		artwork: 'https://i1.sndcdn.com/artworks-x.jpg',
+		artwork_url: 'https://i1.sndcdn.com/artworks-y.jpg'
+	}).albumCoverURL, '', 'only albumCoverURL feeds the stored cover');
+
+	// Refuse silently: the cover is lost, never the track.
+	for (const [bad, label] of [
+		['https://cdn.evil.example/cover.jpg', 'another host'],
+		['/play/soundcloud-artwork/deadbeef-dead-beef-dead-beefdeadbeef', 'the private session route'],
+		['http://i1.sndcdn.com/cover.jpg', 'plain http'],
+		['https://i1.sndcdn.com:8443/cover.jpg', 'a port'],
+		['https://user:pass@i1.sndcdn.com/cover.jpg', 'credentials'],
+		['https://i1.sndcdn.com/cover.jpg?policy=x', 'a query string'],
+		['https://i1.sndcdn.com/cover.jpg#frag', 'a fragment'],
+		[`https://i1.sndcdn.com/${'a'.repeat(2100)}.jpg`, 'an oversized url']
+	]) {
+		const refused = sanitizeTrackInput({ type: 'soundcloud', title: 'T', artist: 'A',
+			url: 'https://soundcloud.com/jul/la-miss', albumCoverURL: bad });
+		assert.equal(refused.albumCoverURL, '', `must refuse ${label}`);
+		assert.equal(refused.title, 'T', `the track survives without its cover (${label})`);
+	}
+
+	// A session track whose private route took the albumCoverURL slot keeps
+	// its public cover through the internal marker — which never persists.
+	const withPrivate = sanitizeTrackInput({
+		type: 'soundcloud', title: 'T', artist: 'A',
+		url: 'https://soundcloud.com/jul/la-miss',
+		albumCoverURL: '/play/soundcloud-artwork/deadbeef-dead-beef-dead-beefdeadbeef',
+		__publicArtwork: 'https://i1.sndcdn.com/artworks-public-t500x500.jpg'
+	});
+	assert.equal(withPrivate.albumCoverURL, 'https://i1.sndcdn.com/artworks-public-t500x500.jpg',
+		'the internal marker restores the only persistable cover');
+	assert.equal(withPrivate.__publicArtwork, undefined, 'the internal marker never persists');
+	const hostileMarker = sanitizeTrackInput({
+		type: 'soundcloud', title: 'T', artist: 'A', url: 'https://soundcloud.com/jul/la-miss',
+		albumCoverURL: '/play/soundcloud-artwork/deadbeef-dead-beef-dead-beefdeadbeef',
+		__publicArtwork: '/play/soundcloud-artwork/deadbeef-dead-beef-dead-beefdeadbeef'
+	});
+	assert.equal(hostileMarker.albumCoverURL, '', 'the internal marker passes the same CDN guard');
+
+	assert.equal(sanitizeTrackInput({
+		type: 'soundcloud',
+		title: 'Sans artiste',
+		url: 'https://soundcloud.com/jul/la-miss'
+	}).artist, '');
+
+	assert.equal(validatePlaybackCollection(
+		[{ type: 'soundcloud', title: 'Track', url: 'https://soundcloud.com/jul/la-miss', albumCoverURL: '/play/soundcloud-artwork/queue-x' }], 0
+	)[0].albumCoverURL, '', 'collections persist the same minimal shape');
+
+	for (const bad of [null, 'https://example.test/jul/la-miss', 'https://soundcloud.com/jul/la-miss/extra',
+		'https://soundcloud.com/jul', 'https://soundcloud.com/search/la-miss', 'https://soundcloud.com/jul/sets',
+		'http://soundcloud.com/jul/la-miss']) {
+		assert.throws(() => sanitizeTrackInput({ type: 'soundcloud', title: 'Titre', url: bad }),
+			/Lien SoundCloud invalide/, `must refuse: ${bad}`);
+	}
+});
+
 test('playback collections validate every public track and reject local or oversized input', () => {
 	const song = { type: 'spotify', title: 'Track', url: 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC', __queueId: 'untrusted' };
 	assert.equal(validatePlaybackCollection([song], 0)[0].__queueId, undefined);

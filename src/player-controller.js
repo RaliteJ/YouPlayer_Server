@@ -689,7 +689,9 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
     async prefetchUpcomingTrack(queue = []) {
         const nextTrack = Array.isArray(queue) ? queue[0] : null;
         const nextTrackId = nextTrack?.__sessionIndex;
-        if (!Number.isInteger(nextTrackId)) {
+        // SoundCloud plays through the direct relay stream: /next_song opens
+        // it, no hidden /play_status polling is needed here.
+        if (nextTrack?.type === 'soundcloud' || !Number.isInteger(nextTrackId)) {
             this.clearNextTrackPrefetch();
             return null;
         }
@@ -978,7 +980,11 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
                 if (this.spotifyStreamRecovery === recovery) this.spotifyStreamRecovery = null;
             }
         }
-        this.showNotice('Le flux du premier titre a échoué. Passage au titre suivant.', true);
+        if (this.lastPlaybackState?.current?.type === 'soundcloud') {
+            this.showNotice('Lecture SoundCloud impossible. Passage au titre suivant.', true);
+        } else {
+            this.showNotice('Le flux du premier titre a échoué. Passage au titre suivant.', true);
+        }
         this.reportUnplayableTrack('stream_error');
         await this.advanceToNextSong('error');
     },

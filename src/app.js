@@ -356,6 +356,7 @@ const App = {
         this.miniNext?.addEventListener('click', () => this.advanceToNextSong('manual'));
         this.overlayPlayPause?.addEventListener('click', () => this.togglePlayback());
         this.playerSeek?.addEventListener('input', (e) => this.seekPlayer(Number(e.target.value)));
+        this.miniPlayerProgress?.addEventListener('input', (e) => this.seekPlayer(Number(e.target.value)));
 
         // Options
         document.getElementById('shuffle-mode').onchange = (e) => this.setShuffleMode(e.target.checked);
@@ -405,6 +406,11 @@ const App = {
         document.getElementById('youtube-search-form').onsubmit = (event) => {
             event.preventDefault();
             void this.searchYoutube();
+        };
+        const soundcloudForm = document.getElementById('soundcloud-search-form');
+        if (soundcloudForm) soundcloudForm.onsubmit = (event) => {
+            event.preventDefault();
+            void this.searchSoundCloud();
         };
         const legacySpotifySearchButton = document.getElementById('btn-search-spotify');
         if (legacySpotifySearchButton) {
@@ -652,12 +658,14 @@ const App = {
 
         if (this.viewsContainer) this.viewsContainer.scrollTop = 0;
         this.updateMobileHeader(true);
+        if (viewName === 'add_soundcloud') void this.openSoundCloudTab();
+        else this.resetSoundCloudTab();
 
         if (viewName === 'playlist') return this.fetchPlaylist();
         if (viewName === 'accueil') this.fetchAvailablePlaylists();
         if (viewName === 'admin') this.fetchAdminData();
         if (viewName === 'add_spotify' && activateSpotify) this.spotifyExplorer?.activate();
-		if (viewName === 'parametres' && this.currentUser?.role !== 'admin') this.spotifyExplorer?.refreshConnection();
+        if (viewName === 'parametres' && this.currentUser?.role !== 'admin') this.spotifyExplorer?.refreshConnection();
     },
 
     // --- APPELS API ---
@@ -705,7 +713,9 @@ const App = {
             }
 
             if (!response.ok) {
-                const message = publicErrorMessage(response.status);
+                const message = response.status === 502 && endpoint === '/add_song_ecoute' && body?.song?.type === 'soundcloud'
+                    ? 'Téléchargement SoundCloud indisponible : audio inaccessible ou téléchargement échoué.'
+                    : publicErrorMessage(response.status);
                 if (diagnosticRequest) {
                     this.logNextDiagnostic('REQUEST_ERROR', {
                         requestId,

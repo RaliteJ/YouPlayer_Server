@@ -8,6 +8,9 @@ import { normalizePlaylistName } from './stores/store-utils.js';
 import { logger } from './logger.js';
 import { createRateLimit } from './rate-limit.js';
 import { RequestValidationError, validatePlaybackCollection, resolveStoredFile, sanitizeTrackInput, validatePlaylistSelectionPayload } from './validation.js';
+import { canonicalSoundCloudTrackUrl, downloadSoundCloudTrack } from './soundcloud-download.js';
+import { validSoundCloudMediaUrl } from './soundcloud.js';
+import { downloadQueue } from './download-queue.js';
 import {
 	getUpcomingQueue,
 	buildControlledQueue,
@@ -28,7 +31,9 @@ import {
 } from './queue.js';
 
 export function registerPlaybackRoutes(app, {
-	config, store, firstTrackStreams, playlistAccess, requireAuth, recordAction, sendJsonError
+	config, store, firstTrackStreams, playlistAccess, requireAuth, recordAction, sendJsonError,
+	recordPremiumAudit = () => {},
+	downloadSoundCloud = downloadSoundCloudTrack
 }) {
 	const MUSIQ_DIR = config.musiqDir;
 	const LOCAL_SONG_DIR = config.localSongDir;
@@ -43,6 +48,7 @@ export function registerPlaybackRoutes(app, {
 			}
 			const track = validateSessionTrack(req, trackId);
 			if (!key || trackLikeKey(track) !== key) throw new RequestValidationError('Ce morceau a changé', 409);
+			if (track.type === 'soundcloud') return res.status(204).end(); // téléchargement privé, jamais audité comme YouTube
 			await recordAction(req, 'playback.unplayable', 'track', key, {
 				title: String(track.title || track.name || 'Titre inconnu').slice(0, 500),
 				artist: String(track.artist || '').slice(0, 250),
@@ -150,6 +156,9 @@ export function registerPlaybackRoutes(app, {
 			await fs_promises.rm(filePath, { force: true }).catch(error => {
 				logger.warn("Nettoyage du cache audio impossible", { code: error.code });
 			});
+			await fs_promises.rm(path.join(MUSIQ_DIR, req.sessionID, `${id}.soundcloud.jpg`), { force: true }).catch(error => {
+				logger.warn("Nettoyage de la jaquette impossible", { code: error.code });
+			});
 		}));
 	}
 
@@ -160,8 +169,19 @@ export function registerPlaybackRoutes(app, {
 
 	function preloadUpcomingSongs(req, count = 1) {
 		preloadQueueSongs(req, count,
-			id => isDownloadPendingOrDone(trackCacheId(req, id), req.sessionID),
-			(song, id) => chargement_video(trackForPlayback(req, id) ?? song, trackCacheId(req, id), req.sessionID));
+			id => req.session.items?.[id]?.type !== 'soundcloud'
+				&& isDownloadPendingOrDone(trackCacheId(req, id), req.sessionID),
+			(song, id) => {
+				if (req.session.items?.[id]?.type === 'soundcloud') return null;
+				// Capture the owner's identity BEFORE the async download task:
+				// the mutable session must not be read after the await.
+				const premiumOwnerId = req.session?.userId ?? null;
+				const premiumTrack = req.session.items?.[id] || null;
+				const onPremium = premiumTrack?.type === 'spotify'
+					? (scTrack) => recordPremiumAudit(premiumOwnerId, scTrack)
+					: null;
+				return chargement_video(trackForPlayback(req, id) ?? song, trackCacheId(req, id), req.sessionID, onPremium);
+			});
 	}
 
 	// Manual sources are a per-request snapshot of the account attached to
@@ -171,6 +191,80 @@ export function registerPlaybackRoutes(app, {
 		if (req.playbackSources !== undefined) return;
 		const userId = req.session?.userId ?? null;
 		req.playbackSources = userId === null ? null : await store.getUserSpotifySources(userId);
+	}
+
+	// Persisted SoundCloud tracks keep no audio: the session must fetch the
+	// audio again into its own private cache before playback. One in-flight
+	// attempt per session and cache slot, marked like the other downloads so
+	// an interrupted or failed attempt never replays blindly. The scratch
+	// cache id is always a fresh UUID, valid for the downloader; the files
+	// then take the session cache name the player reads.
+	const pendingSoundCloudRebuilds = new Map();
+
+	function ensureSoundCloudDownload(req, trackId) {
+		const item = req.session.items?.[trackId];
+		if (item?.type !== 'soundcloud' || typeof item.url !== 'string') return false;
+		if (config.soundcloudDownloadEnabled !== true
+			|| !AUTH_ENABLED || req.session?.userId == null) return false;
+		const cacheId = trackCacheId(req, trackId);
+		const sessionRoot = path.join(MUSIQ_DIR, req.sessionID);
+		if (fs.existsSync(path.join(sessionRoot, `${cacheId}.mp3`))
+			|| fs.existsSync(path.join(sessionRoot, `${cacheId}.downloading`))
+			|| fs.existsSync(path.join(sessionRoot, `${cacheId}.failed`))) return false;
+		const key = `${req.sessionID}:${cacheId}`;
+		if (pendingSoundCloudRebuilds.has(key)) return true;
+		const attempt = (async () => {
+			const downloading = path.join(sessionRoot, `${cacheId}.downloading`);
+			await fs_promises.mkdir(sessionRoot, { recursive: true }).catch(() => {});
+			await fs_promises.writeFile(downloading, String(Date.now())).catch(() => {});
+			try {
+				const scratchId = `queue-${randomUUID()}`;
+				await downloadQueue.enqueue(() => downloadSoundCloud(
+					{ url: canonicalSoundCloudTrackUrl(item.url), sessionId: req.sessionID, cacheId: scratchId },
+					{ musiqDir: MUSIQ_DIR }
+				));
+				const produced = path.join(sessionRoot, `${scratchId}.mp3`);
+				if (!fs.existsSync(produced)) throw new Error('SoundCloud audio missing');
+				await fs_promises.rename(produced, path.join(sessionRoot, `${cacheId}.mp3`));
+				const scratchArtwork = path.join(sessionRoot, `${scratchId}.soundcloud.jpg`);
+				if (fs.existsSync(scratchArtwork)) {
+					await fs_promises.rename(scratchArtwork, path.join(sessionRoot, `${cacheId}.soundcloud.jpg`)).catch(() => {});
+				}
+			} catch (error) {
+				// One generic marker: upstream details, scratch names and
+				// signatures stay in the logs, never in the session folder.
+				await fs_promises.writeFile(path.join(sessionRoot, `${cacheId}.failed`),
+					'Téléchargement SoundCloud indisponible', 'utf8').catch(() => {});
+			} finally {
+				await fs_promises.rm(path.join(sessionRoot, `${cacheId}.downloading`), { force: true }).catch(() => {});
+				pendingSoundCloudRebuilds.delete(key);
+			}
+		})();
+		pendingSoundCloudRebuilds.set(key, attempt);
+		return true;
+	}
+
+	// Relais direct SoundCloud: la piste joue par le flux privé premier titre,
+	// sans téléchargement anticipé. Les conditions sont cumulatives: piste SC
+	// réelle, intégration explicitement active, session authentifiée, et
+	// aucun fichier privé déjà prêt (le cache prêt reste prioritaire pour la
+	// lecture normale /play). Le flux YouTube dédié au premier titre n'est pas
+	// concerné: hasPendingSpecialTrack garde son comportement inchangé.
+	function isSoundCloudRelayEligible(req, trackId) {
+		const track = req.session.items?.[trackId];
+		if (track?.type !== 'soundcloud' || config.soundcloudDownloadEnabled !== true
+			|| !AUTH_ENABLED || req.session?.userId == null) return false;
+		return !fs.existsSync(path.join(MUSIQ_DIR, req.sessionID, `${trackCacheId(req, trackId)}.mp3`));
+	}
+
+	function soundCloudRelayStream(req, trackId, startPosition = 0) {
+		if (!Number.isInteger(trackId) || !isSoundCloudRelayEligible(req, trackId)) return null;
+		return firstTrackStreams.createStream({
+			owner: streamPrincipal(req),
+			track: trackForPlayback(req, trackId),
+			startPosition,
+			nextEnabled: true
+		});
 	}
 
 	// Temporary tracks can move when a playlist is edited. Their downloads must
@@ -214,7 +308,8 @@ export function registerPlaybackRoutes(app, {
 		return Number.isInteger(nextId)
 			&& Array.isArray(items)
 			&& Boolean(items[nextId])
-			&& items[nextId].type !== "local";
+			&& items[nextId].type !== "local"
+			&& items[nextId].type !== "soundcloud";
 	}
 
 	function isSpecialTrackRequest(req, trackId) {
@@ -493,6 +588,33 @@ export function registerPlaybackRoutes(app, {
 		    }
 		});
 
+	// Session-private SoundCloud artwork sidecars. Nginx already proxies
+	// ^~ /play/ to this app; the queue id only ever selects a sidecar this
+	// session queue still owns, and files are resolved inside the session
+	// folder only.
+	const soundcloudArtworkIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+	app.get('/play/soundcloud-artwork/:queueId', requireAuth, (req, res) => {
+		try {
+			const userId = req.session?.userId ?? null;
+			if (!AUTH_ENABLED || userId === null) return res.status(401).json({ error: 'Compte requis' });
+			const queueId = String(req.params?.queueId || '');
+			const owned = Boolean(req.session.items)
+				&& req.session.items.some(track => track?.type === 'soundcloud'
+					&& track.__queueId === queueId && !track.__removed);
+			if (!soundcloudArtworkIdPattern.test(queueId) || !owned) return res.status(404).end();
+			const artworkPath = path.join(MUSIQ_DIR, req.sessionID, `queue-${queueId}.soundcloud.jpg`);
+			if (!fs.existsSync(artworkPath)) return res.status(404).end();
+			res.set('Cache-Control', 'private, no-store');
+			res.sendFile(artworkPath, (error) => {
+				if (error && !res.headersSent) res.status(404).end();
+			});
+		} catch {
+			// 404 only: the sidecar is private, no storage detail ever leaves.
+			res.status(404).end();
+		}
+	});
+
 	app.get("/playlist", requireAuth, async (req, res) => {
 	    try {
 			const tracks = await refreshSessionTracks(req);
@@ -544,10 +666,11 @@ export function registerPlaybackRoutes(app, {
 			if (state.currentId !== trackId || trackLikeKey(state.current) !== trackKey) {
 				return res.status(409).json({ error: 'Le morceau en cours a changé' });
 			}
+			if (state.current?.type === 'soundcloud') return res.status(204).end(); // téléchargement privé, jamais synchronisé comme YouTube
 			const snapshot = {
 				position, playing, repeat, random: state.random, sessionId: req.sessionID,
 				current: sanitizeTrackInput(state.current),
-				queue: getUpcomingQueue(req, 5000).map(track => sanitizeTrackInput(track)),
+				queue: getUpcomingQueue(req, 5000).filter(track => track?.type !== 'soundcloud').map(track => sanitizeTrackInput(track)),
 				updatedAt: new Date().toISOString()
 			};
 			const saved = await store.saveAccountPlayback(req.session.userId, snapshot, req.sessionID, claim);
@@ -675,8 +798,14 @@ export function registerPlaybackRoutes(app, {
 					nextEnabled: config.firstTrackSpecialNext
 				})
 				: null;
-			const readiness = specialStream ? null : await getTrackPlaybackReadiness(req, id);
-			const pendingPlaybackStream = !specialStream && readiness.status === "pending"
+			// Relais direct SoundCloud: choisi avant toute évaluation de fichier,
+			// il ne déclenche ni getTrackPlaybackReadiness ni listen_after.
+			const scRelay = specialStream ? null : soundCloudRelayStream(req, id);
+			const readiness = specialStream || scRelay ? null : await getTrackPlaybackReadiness(req, id);
+			// SoundCloud never enters the private first-track stream: its audio
+			// lives in the session cache once re-downloaded, the client polls.
+			const pendingPlaybackStream = !specialStream && !scRelay && readiness.status === "pending"
+				&& req.session.items?.[id]?.type !== 'soundcloud'
 				? firstTrackStreams.createStream({
 					owner: streamPrincipal(req),
 					track: trackForPlayback(req, id),
@@ -684,8 +813,8 @@ export function registerPlaybackRoutes(app, {
 				})
 				: null;
 
-	        const response = specialStream || pendingPlaybackStream
-	            ? specialStreamResponse(req, specialStream || pendingPlaybackStream)
+	        const response = specialStream || scRelay || pendingPlaybackStream
+	            ? specialStreamResponse(req, specialStream || scRelay || pendingPlaybackStream)
 	            : {
 	                mode: "normal", "0": id, "1": `/play/${id}`, path: `/play/${id}`,
 	                ...playbackState(req)
@@ -824,17 +953,36 @@ export function registerPlaybackRoutes(app, {
 
 
     function listen_after(req, id) {
+		if (req.session.items?.[id]?.type === 'soundcloud') {
+			// Lecture SoundCloud par le relais direct: aucun re-téléchargement
+			// anticipé ici; le chemin fichier /play reste le seul à déclencher
+			// un téléchargement de compatibilité.
+			return;
+		}
+		// Capture the owner's identity BEFORE the async download task.
+		const premiumOwnerId = req.session?.userId ?? null;
 		listenAfterQueue(req, id,
 			trackId => isDownloadPendingOrDone(trackCacheId(req, trackId), req.sessionID),
-			(song, trackId) => chargement_video(trackForPlayback(req, trackId) ?? song, trackCacheId(req, trackId), req.sessionID));
+			(song, trackId) => {
+				const premiumTrack = req.session.items?.[trackId] || null;
+				const onPremium = premiumTrack?.type === 'spotify'
+					? (scTrack) => recordPremiumAudit(premiumOwnerId, scTrack)
+					: null;
+				return chargement_video(trackForPlayback(req, trackId) ?? song, trackCacheId(req, trackId), req.sessionID, onPremium);
+			});
 	}
 
 	async function prepareResumedPlayback(req, position, playing) {
 		firstTrackStreams.stopForSession(req.sessionID, 'resume_playback');
+		// Reprise SoundCloud: si la lecture doit repartir, le relais direct
+		// reprend à la position demandée; un éventuel marqueur d'échec ne
+		// concerne que le chemin fichier et ne l'empêche pas.
+		const relay = playing ? soundCloudRelayStream(req, req.session.ecoute_actuelle, position) : null;
+		if (relay) return specialStreamResponse(req, relay);
 		await retryResumedTrack(req);
 		const id = req.session.ecoute_actuelle;
 		const readiness = await getTrackPlaybackReadiness(req, id);
-		if (playing && readiness.status === 'pending') {
+		if (playing && readiness.status === 'pending' && req.session.items?.[id]?.type !== 'soundcloud') {
 			return specialStreamResponse(req, firstTrackStreams.createStream({
 				owner: streamPrincipal(req), track: trackForPlayback(req, id),
 				startPosition: position, nextEnabled: true
@@ -845,9 +993,12 @@ export function registerPlaybackRoutes(app, {
 
 	async function retryResumedTrack(req) {
 		const id = req.session.ecoute_actuelle;
-		if (!Number.isInteger(id) || req.session.items?.[id]?.type === 'local') return;
+		if (!Number.isInteger(id)) return;
+		if (req.session.items?.[id]?.type === 'local') return;
 		// Reopening is an explicit retry; polling must keep the failure marker
-		// so an unavailable remote track cannot enqueue endlessly.
+		// so an unavailable remote track cannot enqueue endlessly. SoundCloud
+		// follows the same retry: the marker clears here and the private
+		// session download starts again through listen_after.
 		await fs_promises.rm(path.join(MUSIQ_DIR, req.sessionID, `${trackCacheId(req, id)}.failed`), { force: true });
 		listen_after(req, id);
 	}
@@ -867,10 +1018,36 @@ export function registerPlaybackRoutes(app, {
 		) {
 			await refreshSessionTracks(req);
 		}
+		const track = validateSessionTrack(req, trackId);
+		if (track.type === "soundcloud") {
+			// Le flux direct ouvert prime sur tout chemin fichier: les polls
+			// /play et /play_status ne relancent jamais un second téléchargement
+			// pendant que le relais vit pour cette piste courante.
+			if (isSpecialTrackRequest(req, trackId)) {
+				return { status: "special_stream" };
+			}
+			// Cache privé : audio re-téléchargé dans la session avant lecture ;
+			// piste prête, échec générique, ou re-téléchargement déclenché.
+			const cacheId = trackCacheId(req, trackId);
+			const sessionRoot = path.join(MUSIQ_DIR, req.sessionID);
+			const filePath = path.join(sessionRoot, `${cacheId}.mp3`);
+			if (fs.existsSync(filePath)) {
+				return { status: "ready", filePath };
+			}
+			if (fs.existsSync(path.join(sessionRoot, `${cacheId}.failed`))) {
+				return { status: "failed", reason: "Téléchargement SoundCloud indisponible" };
+			}
+			if (fs.existsSync(path.join(sessionRoot, `${cacheId}.downloading`))) {
+				return { status: "pending" };
+			}
+			if (ensureSoundCloudDownload(req, trackId)) {
+				return { status: "pending" };
+			}
+			return { status: "failed", reason: "Téléchargement SoundCloud indisponible" };
+		}
 		if (isSpecialTrackRequest(req, trackId)) {
 			return { status: "special_stream" };
 		}
-		const track = validateSessionTrack(req, trackId);
 		if (track.type === "local") {
 			const filePath = resolveStoredFile(LOCAL_SONG_DIR, track.url);
 			if (!fs.existsSync(filePath)) {
@@ -976,8 +1153,112 @@ export function registerPlaybackRoutes(app, {
 		});
 	}
 
+	// SoundCloud metadata insertion: the track joins the queue without any
+	// download here. Playback later follows the direct relay stream, or the
+	// private cache file for compatibility clients; no per-add queue slot,
+	// no session download reservation, nothing to clean up on failure.
+	async function addSoundCloudTrack(req, res) {
+		if (config.soundcloudDownloadEnabled !== true) {
+			throw new RequestValidationError('Téléchargement SoundCloud désactivé', 503);
+		}
+		const userId = req.session?.userId ?? null;
+		if (!AUTH_ENABLED || userId === null) throw new RequestValidationError('Compte requis', 401);
+		const body = req.body || {};
+		if (body.arg !== undefined || body.playlist !== undefined || body.collection !== undefined
+			|| body.index !== undefined || body.key !== undefined || body.collectionIndex !== undefined
+			|| (body.enqueue !== undefined && typeof body.enqueue !== 'boolean')
+			|| body.controlled !== undefined) {
+			throw new RequestValidationError('Chanson SoundCloud invalide', 400);
+		}
+		const enqueue = body.enqueue === true;
+		let permalink;
+		try {
+			permalink = canonicalSoundCloudTrackUrl(String(body.song?.url ?? ''));
+		} catch {
+			throw new RequestValidationError('Chanson SoundCloud invalide', 400);
+		}
+		const title = typeof body.song?.title === 'string' && body.song.title.trim()
+			? body.song.title.trim().slice(0, 500)
+			: 'Titre SoundCloud';
+		const artist = typeof body.song?.artist === 'string' ? body.song.artist.trim().slice(0, 250) : '';
+		// The public cover is display-only and strictly CDN-validated; the
+		// internal marker keeps it available for playlist and liked
+		// persistence through the sanitizing path.
+		const publicArtwork = validSoundCloudMediaUrl(body.song?.albumCoverURL) ?? '';
+
+		const sessionID = req.sessionID;
+		const uuid = randomUUID();
+		try {
+			// The insertion stays short, but the account and session are still
+			// re-checked before any session mutation.
+			if (res.destroyed) throw new RequestValidationError('Requête abandonnée', 409);
+			await new Promise((resolve, reject) => req.session.reload(error => (
+				error ? reject(new RequestValidationError('Session non rechargée', 409)) : resolve()
+			)));
+			const user = await store.findUserById(userId);
+			if (res.destroyed) throw new RequestValidationError('Requête abandonnée', 409);
+			if (req.sessionID !== sessionID || req.session.userId !== userId
+				|| !user || (Number(req.session.authVersion) || 0) !== (Number(user.authVersion) || 0)
+				|| user.role === 'admin') {
+				throw new RequestValidationError('Session ou compte changé', 409);
+			}
+			if (req.session.playlists?.length) {
+				await refreshSessionTracks(req);
+			} else if (!Array.isArray(req.session.items)) {
+				await initializeSession(req, { preserveCache: true });
+			}
+			if (!Array.isArray(req.session.list_order) || !Array.isArray(req.session.items)) {
+				throw new RequestValidationError("Aucune playlist sélectionnée.");
+			}
+			const id = req.session.items.length;
+			// Metadata only: type, canonical permalink, display fields, public
+			// cover and queue id. No session file is expected at this point.
+			req.session.items.push({
+				type: 'soundcloud', url: permalink, title, artist, __queueId: uuid,
+				...(publicArtwork ? { albumCoverURL: publicArtwork } : {}),
+				__publicArtwork: publicArtwork
+			});
+			// "Lire ensuite" keeps the listen-next range consistent; the
+			// insertion position is captured so a failed save rolls it back.
+			let listenNextAt = -1;
+			if (enqueue) {
+				insertListenNextTrack(req, id);
+				listenNextAt = req.session.listen_next_range?.start ?? req.session.list_order.length - 1;
+			} else {
+				req.session.list_order.push(id);
+			}
+			req.session.queue_initialized = true;
+
+			const saved = await new Promise(resolve => req.session.save(error => resolve(!error)));
+			if (!saved) {
+				req.session.items.pop();
+				if (listenNextAt >= 0) {
+					req.session.list_order.splice(listenNextAt, 1);
+					const range = req.session.listen_next_range;
+					if (range) {
+						range.count -= 1;
+						if (range.count <= 0) req.session.listen_next_range = null;
+					}
+				} else {
+					req.session.list_order.pop();
+				}
+				throw new RequestValidationError("File d'attente non sauvegardée", 503);
+			}
+			if (!res.destroyed) {
+				res.json({
+					message: "Chanson SoundCloud ajoutée à la file d'attente.",
+					...playbackState(req),
+					first_track_special_pending: hasPendingSpecialTrack(req)
+				});
+			}
+		} catch (error) {
+			throw error;
+		}
+	}
+
 	app.post("/add_song_ecoute", requireAuth, async (req, res) => {
 		try {
+			if (req.body?.song?.type === 'soundcloud') return await addSoundCloudTrack(req, res);
 			await ensurePlaybackSources(req);
 			const { arg, song, playlist, index, key, controlled, collection, collectionIndex, enqueue } = req.body || {};
 			if (controlled !== undefined && typeof controlled !== 'boolean') throw new RequestValidationError('Lecture invalide.');

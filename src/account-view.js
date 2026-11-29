@@ -211,6 +211,7 @@ export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fe
             const transferMessage = document.getElementById('playlist-transfer-message');
             if (transferMessage) transferMessage.hidden = true;
             this.resetLyrics?.();
+            this.resetSoundCloudTab?.();
             this.closeSourceDialog?.();
             clearTimeout(this.releasePollTimer);
             this.releaseRequestId = null;
@@ -523,7 +524,8 @@ export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fe
                     return;
                 }
                 const reasons = { not_ready: 'Chargement échoué ou expiré', play_failed: 'Lecture impossible',
-                    media_error: 'Erreur du lecteur audio', stream_error: 'Flux audio en échec' };
+                    media_error: 'Erreur du lecteur audio', stream_error: 'Flux audio en échec',
+                    music_premium: 'YouTube Music Premium requis' };
                 if (!append) list.innerHTML = '';
                 list.insertAdjacentHTML('beforeend', data.items.map(log => {
                     const track = log.details;
@@ -531,8 +533,8 @@ export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fe
                     const spotify = /^spotify:track\/([A-Za-z0-9]{22})$/.exec(log.resourceId);
                     const url = youtube ? `https://www.youtube.com/watch?v=${youtube[1]}`
                         : spotify ? `https://open.spotify.com/track/${spotify[1]}` : '';
-                    return `<li><div><strong>${this.escapeHtml(track.title)}</strong>
-                        <p>${this.escapeHtml(track.artist || 'Artiste inconnu')} · ${this.escapeHtml(track.type)}</p>
+                    return `<li><div><strong>Titre : ${this.escapeHtml(track.title || 'Titre inconnu')}</strong>
+                        <p>Artiste : ${this.escapeHtml(track.artist || 'Artiste inconnu')} · ${this.escapeHtml(track.type)}</p>
                         <p>${this.escapeHtml(reasons[track.reason] || 'Lecture impossible')} · ${this.escapeHtml(new Date(log.createdAt).toLocaleString('fr-FR'))}</p>
                         ${track.playlist ? `<p>${this.escapeHtml(track.playlist)}</p>` : ''}
                         ${url ? `<a href="${url}" target="_blank" rel="noopener noreferrer">Ouvrir la source</a>` : ''}</div></li>`;

@@ -5,7 +5,7 @@ import { LIKED_PLAYLIST, trackLikeKey } from '../client-utils.js';
 import { updateLikedTracks } from './liked-tracks.js';
 import { getPlaylistSummary, listPlaylistFiles, PLAYLISTS_DIR, playlistPath as filePath, updateJsonFile } from './playlist-files.js';
 import { normalizePlaylistName, normalizePlaylistTitle } from './stores/store-utils.js';
-import { RequestValidationError } from './validation.js';
+import { RequestValidationError, sanitizeTrackInput } from './validation.js';
 
 export function createPlaylistAccess({ authEnabled, store, playlistsDir = PLAYLISTS_DIR }) {
 	const playlistPath = name => filePath(name, playlistsDir);
@@ -118,6 +118,39 @@ export function createPlaylistAccess({ authEnabled, store, playlistsDir = PLAYLI
 		});
 	}
 
+	// Ciblé, idempotent, concurrent-safe : seul un item SoundCloud sans aucune
+	// image est complété, la clé attendue verrouille la course et un item déjà
+	// couvert revient inchangé. Liked compris : c'est une complétion de
+	// description d'affichage, pas une réorganisation.
+	async function updatePlaylistItemArtworkForRequest(req, { playlist, index, key, artwork }) {
+		if (authEnabled) {
+			return store.updatePlaylistItemArtwork(req.session.userId, playlist, index, key, artwork);
+		}
+		return mutateLocal(async () => {
+			const filePath = playlistPath(playlist);
+			const txt = await fs_promises.readFile(filePath, "utf8");
+			const obj = JSON.parse(txt);
+			if (!Array.isArray(obj.items) || !obj.items[index]) {
+				return null;
+			}
+			const item = obj.items[index];
+			if (key !== undefined && key !== trackLikeKey(item)) {
+				throw new RequestValidationError('Le morceau a changé', 409);
+			}
+			if (item.type !== 'soundcloud'
+				|| (typeof item.albumCoverURL === 'string' && item.albumCoverURL)
+				|| (typeof item.thumbnail === 'string' && item.thumbnail)) {
+				return { ...item, __unchanged: true };
+			}
+			const updated = { ...item, albumCoverURL: artwork };
+			obj.items[index] = updated;
+			obj.updatedAt = new Date().toISOString();
+			await fs_promises.writeFile(filePath + '.tmp', JSON.stringify(obj, null, 2), { mode: 0o600 });
+			await fs_promises.rename(filePath + '.tmp', filePath);
+			return updated;
+		});
+	}
+
 	async function playlistTracksForRequest(req, playlist) {
 		const items = await playlistItemsForRequest(req, playlist);
 		return items.map((item, index) => ({
@@ -130,9 +163,13 @@ export function createPlaylistAccess({ authEnabled, store, playlistsDir = PLAYLI
 
 	// Serialize local read/modify/write operations; a failed write must not block the next one.
 	async function setTrackLikedForRequest(req, track, liked) {
-		if (authEnabled) return store.setTrackLiked(req.session.userId, track, liked);
+		// A like can arrive from a bare session item: persistence keeps the
+		// validated minimal form only, SoundCloud included. Session artwork
+		// URLs and queue ids never enter the Liked playlist.
+		const persistable = track?.type === 'soundcloud' ? sanitizeTrackInput(track) : track;
+		if (authEnabled) return store.setTrackLiked(req.session.userId, persistable, liked);
 		return mutateLocal(async () => {
-			const value = updateLikedTracks(await playlistItemsForRequest(req, LIKED_PLAYLIST), track, liked);
+			const value = updateLikedTracks(await playlistItemsForRequest(req, LIKED_PLAYLIST), persistable, liked);
 			const target = playlistPath(LIKED_PLAYLIST);
 			await fs_promises.writeFile(target + '.tmp', JSON.stringify({ items: value }), { mode: 0o600 });
 			await fs_promises.rename(target + '.tmp', target);
@@ -141,5 +178,6 @@ export function createPlaylistAccess({ authEnabled, store, playlistsDir = PLAYLI
 	}
 	return { playlistFilesForRequest, playlistSummariesForRequest, playlistItemsForRequest,
 		appendPlaylistItemsForRequest, deletePlaylistForRequest, deletePlaylistItemForRequest,
-		playlistTracksForRequest, setTrackLikedForRequest, renamePlaylistForRequest };
+		playlistTracksForRequest, setTrackLikedForRequest, renamePlaylistForRequest,
+		updatePlaylistItemArtworkForRequest };
 }

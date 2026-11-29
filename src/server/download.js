@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import { downloadQueue } from './download-queue.js';
 import { logger } from './logger.js';
-import { spotifyArtists, trackLikeKey } from '../client-utils.js';
+import { spotifyArtists, trackLikeKey, spotifyTrackIdForSource, youtubeVideoIdForSource } from '../client-utils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -16,6 +16,14 @@ const PLAYLISTS_DIR = path.join(ROOT_DIR, "playlists");
 const MUSIQ_DIR = process.env.YOUPLAYER_MUSIQ_DIR || "/var/www/html/musiq";
 const pendingDownloads = new Map();
 const activeDownloads = new Map();
+
+// YouTube Music Premium refusal detection: only the explicit premium block
+// counts, never a transient error, a missing format, or a network timeout.
+const PREMIUM_ERROR_PATTERN = /(?:premium\s+members?\s+only|members?-only\s+content|requires\s+a\s+premium\s+subscription|music\s+premium\s+members?)/i;
+function isPremiumYoutubeError(error) {
+	const text = String(error?.stderr || error?.message || '');
+	return PREMIUM_ERROR_PATTERN.test(text);
+}
 
 function downloadKey(sessionID, id) {
 	return JSON.stringify([String(sessionID), String(id)]);
@@ -143,14 +151,31 @@ function canonicalWatchUrl(videoId) {
 	return `https://www.youtube.com/watch?v=${videoId}`;
 }
 
+// Debug trace pour correlations Spotify → YouTube, une ligne greppable:
+// ID Spotify public validé + URL YouTube canonique validée + transport et
+// mode. Jamais de titre, pseudo, identifiant de session, URL amont brute,
+// token ou autre donnée personnelle. Silencieux hors YOUPLAYER_LOG_LEVEL
+// de niveau debug.
+function logSpotifySource(song, source, transport, mode) {
+	const spotifyId = spotifyTrackIdForSource(song);
+	if (!spotifyId) return;
+	const videoId = /^[A-Za-z0-9_-]{11}$/.test(String(source))
+		? String(source)
+		: youtubeVideoIdForSource(source);
+	if (!videoId) return;
+	logger.debug(`[spotify-source] spotify=${spotifyId} youtube=${canonicalWatchUrl(videoId)} transport=${transport} mode=${mode}`);
+}
+
 export async function resolveYoutubeStreamSource(song = {}, { resolveTrack = resolveMusicTrack } = {}) {
 	const forced = forcedYoutubeSource(song);
 	if (forced) {
 		// A forced source bypasses the automatic resolver and any search.
+		logSpotifySource(song, forced, 'flux', 'manuel');
 		return canonicalYoutubeSource(canonicalWatchUrl(forced));
 	}
 	if (song.type === "spotify") {
 		const track = await resolveTrack(song);
+		logSpotifySource(song, track.id, 'flux', 'auto');
 		return canonicalYoutubeSource(track.id);
 	}
 
@@ -190,29 +215,49 @@ async function downloadTrackWithSearchFallback(song, id, sessionID) {
 }
 
 export async function download_spotify(arg, sessionID, song = {}, {
-	resolveTrack = resolveMusicTrack, downloadYoutube = download_youtube
+	resolveTrack = resolveMusicTrack, downloadYoutube = download_youtube,
+	onPremiumAudit = null
 } = {}){
 	logger.debug("Argument recu: download_spotify", arg[1]);
 	const forced = forcedYoutubeSource(song);
 	if (forced) {
 		// Forced source: no automatic resolution, no playlist rewrite and no
 		// silent alternative version; a failure remains a failed download.
-		return downloadYoutube([canonicalWatchUrl(forced), arg[1]], sessionID);
+		// A premium refusal on a manual source is never audited as such.
+		const forcedResult = await downloadYoutube([canonicalWatchUrl(forced), arg[1]], sessionID);
+		logSpotifySource(song, forced, 'fichier', 'manuel');
+		return forcedResult;
 	}
 	const excludeIds = [];
+	let sawPremiumError = false;
+	let lastError = null;
 	for (let attempt = 0; attempt < 3; attempt++) {
-		const track = await resolveTrack(song, { excludeIds: [...excludeIds] });
+		let track;
+		try {
+			track = await resolveTrack(song, { excludeIds: [...excludeIds] });
+		} catch (err) {
+			// Resolver exhausted or failed: the premium flag stays alive for
+			// the audit below.
+			lastError = err;
+			break;
+		}
 		const source = getYoutubeUrlFromSpotifyTrack(track);
-		if (!source || excludeIds.includes(source)) throw new Error('Aucune autre correspondance musicale fiable');
+		if (!source || excludeIds.includes(source)) {
+			lastError = new Error('Aucune autre correspondance musicale fiable');
+			break;
+		}
 		let result;
 		try {
 			result = await downloadYoutube([source, arg[1]], sessionID);
 		} catch (err) {
+			if (isPremiumYoutubeError(err)) sawPremiumError = true;
+			lastError = err;
 			excludeIds.push(source);
-			if (attempt === 2) throw err;
+			if (attempt === 2) break;
 			logger.warn('Source Spotify indisponible, essai d’une autre correspondance YouTube');
 			continue;
 		}
+		logSpotifySource(song, source, 'fichier', 'auto');
 		try {
 			await updatePlaylistTrack(song, track);
 		} catch (err) {
@@ -220,6 +265,15 @@ export async function download_spotify(arg, sessionID, song = {}, {
 		}
 		return result;
 	}
+	// Premium audit: only when at least one YouTube attempt was explicitly
+	// premium-blocked AND no YouTube source succeeded. If any attempt
+	// succeeded above, this code is never reached. The callback receives
+	// only the song metadata — never the stderr, URL amont or sessionId.
+	// An audit failure never prevents the skip (the throw below).
+	if (sawPremiumError && typeof onPremiumAudit === 'function') {
+		try { onPremiumAudit(song); } catch { /* audit is best-effort */ }
+	}
+	throw lastError || new Error('Aucune correspondance musicale fiable');
 }
 
 export function download_youtube(arg, sessionID) {
@@ -276,6 +330,7 @@ export async function deleteDownloadedTrack(id, sessionID, { musiqDir = MUSIQ_DI
 		throw new Error('Chemin de cache audio invalide');
 	}
 	await fs_promises.rm(target, { force: true });
+	await fs_promises.rm(path.join(sessionRoot, `${String(id)}.soundcloud.jpg`), { force: true });
 	await fs_promises.rm(cacheSourcePath(id, sessionID, musiqDir), { force: true });
 }
 
@@ -293,7 +348,7 @@ export function check_downloaded(id, sessionID) {
 	}
 }
 
-export function chargement_video(song, id, sessionID) {
+export function chargement_video(song, id, sessionID, onPremiumAudit = null) {
 	const key = downloadKey(sessionID, id);
 	if (pendingDownloads.has(key)) return pendingDownloads.get(key);
 	const enqueueDownload = (task) => {
@@ -307,7 +362,8 @@ export function chargement_video(song, id, sessionID) {
 
 	if (song.type === "spotify") {
 		logger.debug("Téléchargement Spotify:", id);
-		return enqueueDownload(() => download_spotify([song.url, id], sessionID, song));
+		return enqueueDownload(() => download_spotify([song.url, id], sessionID, song,
+			typeof onPremiumAudit === 'function' ? { onPremiumAudit } : {}));
 	}
 	else if (song.id) {
 		logger.debug("Téléchargement depuis l'ID YouTube enregistré");

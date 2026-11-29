@@ -1,5 +1,5 @@
 import { LIKED_PLAYLIST, publicErrorMessage, trackLikeKey, spotifyTrackIdForSource, youtubeVideoIdForSource } from './client-utils.js';
-import { artistLinksMarkup } from './artist-view.js';
+import { artistLinksMarkup, soundcloudTrackPermalink } from './artist-view.js';
 
 export function createDiscoveryView({ apiUrl: API_URL, fetchImpl = (...args) => fetch(...args) }) {
     return {
@@ -526,11 +526,306 @@ async confirmAddSong(playlistName) {
 	        });
 	    },
 
+    resetSoundCloudTab() {
+        this.soundcloudSearchState = null;
+        const input = document.getElementById('query_sc');
+        const button = document.getElementById('btn-search-sc');
+        const status = document.getElementById('soundcloud-status');
+        const results = document.getElementById('results-sc');
+        if (input) { input.value = ''; input.disabled = true; }
+        if (button) button.disabled = true;
+        if (status) status.textContent = '';
+        if (results) {
+            results.replaceChildren();
+            this.releaseTrackTitleScrolling(results);
+        }
+    },
+
+    async openSoundCloudTab() {
+        this.resetSoundCloudTab();
+        const input = document.getElementById('query_sc');
+        const button = document.getElementById('btn-search-sc');
+        const status = document.getElementById('soundcloud-status');
+        if (!input || !button || !status) return;
+        const state = { enabled: false, request: 0 };
+        this.soundcloudSearchState = state;
+        status.textContent = 'Vérification de SoundCloud…';
+        const data = await this.apiFetch('/soundcloud/status');
+        if (this.soundcloudSearchState !== state) return;
+        state.enabled = data?.enabled === true;
+        state.downloadEnabled = data?.downloadEnabled === true;
+        input.disabled = button.disabled = !state.enabled;
+        status.textContent = data?.mode === 'web' ? 'Recherche dans la page publique de SoundCloud, sans clé API.'
+            : state.enabled ? '' : data?.enabled === false
+            ? 'La recherche SoundCloud n’est pas configurée sur ce serveur.'
+            : 'La recherche SoundCloud est indisponible.';
+    },
+
+    soundcloudMediaUrl(value) {
+        let parsed;
+        try { parsed = new URL(String(value || '')); } catch { return null; }
+        if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port
+            || parsed.search || parsed.hash
+            || !/(?:^|\.)sndcdn\.com$/i.test(parsed.hostname)) return null;
+        return parsed.href;
+    },
+
+    // The track artwork of a result card is pure decoration: the title
+    // already carries the information, and any absence, invalid address or
+    // loading error falls back to the same neutral 16/9 placeholder.
+    soundcloudArtworkElement(artworkUrl) {
+        const placeholder = document.createElement('div');
+        placeholder.className = 'soundcloud-artwork-placeholder';
+        placeholder.textContent = '♫';
+        const url = this.soundcloudMediaUrl(artworkUrl);
+        if (!url) return placeholder;
+        const image = document.createElement('img');
+        image.className = 'soundcloud-artwork';
+        image.alt = '';
+        image.setAttribute('aria-hidden', 'true');
+        image.loading = 'lazy';
+        image.decoding = 'async';
+        image.onerror = () => image.replaceWith(placeholder);
+        image.src = url;
+        return image;
+    },
+
+    // Profile photos are pure decoration: the scanned name or button carries
+    // the information, so the image stays hidden from screen readers and any
+    // absence or loading error falls back to the same neutral placeholder.
+    soundcloudAvatarElement(avatarUrl, { size = 'card' } = {}) {
+        const wrapper = document.createElement('span');
+        wrapper.className = 'soundcloud-avatar-wrap';
+        const placeholder = document.createElement('span');
+        placeholder.className = 'soundcloud-avatar-placeholder';
+        placeholder.textContent = '♫';
+        const showPlaceholder = () => wrapper.replaceChildren(placeholder);
+        const url = this.soundcloudMediaUrl(avatarUrl);
+        if (!url) {
+            showPlaceholder();
+            return wrapper;
+        }
+        const image = document.createElement('img');
+        image.className = 'soundcloud-avatar';
+        image.alt = '';
+        image.setAttribute('aria-hidden', 'true');
+        image.width = size === 'profile' ? 64 : 28;
+        image.height = size === 'profile' ? 64 : 28;
+        image.loading = 'lazy';
+        image.decoding = 'async';
+        image.onerror = showPlaceholder;
+        image.src = url;
+        wrapper.append(image);
+        return wrapper;
+    },
+
+    soundcloudTrackCard(track, state) {
+        if (typeof track?.url !== 'string' || typeof track.title !== 'string' || typeof track.artist !== 'string') return null;
+        let url;
+        try { url = new URL(track.url); } catch { return null; }
+        if (url.origin !== 'https://soundcloud.com' || url.username || url.password || url.search || url.hash
+            || url.pathname.split('/').filter(Boolean).length < 2) return null;
+        const song = (() => {
+            const cover = this.soundcloudMediaUrl(track.artwork);
+            return { type: 'soundcloud', url: url.href, title: track.title, artist: track.artist,
+                ...(cover ? { albumCoverURL: cover } : {}) };
+        })();
+        const card = document.createElement('article');
+        card.className = 'video-card soundcloud-card track-card';
+        const copy = document.createElement('div');
+        copy.className = 'youtube-card-copy';
+        const title = document.createElement('p');
+        title.className = 'track-title';
+        title.title = track.title;
+        const titleScroll = document.createElement('span');
+        titleScroll.textContent = track.title;
+        title.append(titleScroll);
+        const artist = document.createElement('span');
+        artist.className = 'youtube-channel';
+        // Shared cards: the artist becomes an internal profile button when the
+        // track URL is canonical, otherwise the plain escaped name stays.
+        artist.innerHTML = artistLinksMarkup({ type: 'soundcloud', url: url.href, artist: track.artist, title: track.title });
+        copy.append(title, artist);
+        // One shared action: the whole card starts the playback directly. The
+        // card itself carries the loading state and the re-click lock.
+        let loading = false;
+        const startDownload = async () => {
+            if (loading || this.soundcloudSearchState !== state) return;
+            loading = true;
+            card.classList.add('soundcloud-card-loading');
+            try {
+                await this.enqueueNextSong(song, { playNow: true });
+            } finally {
+                loading = false;
+                card.classList.remove('soundcloud-card-loading');
+            }
+        };
+        if (state?.downloadEnabled) {
+            card.tabIndex = 0;
+            card.setAttribute('aria-label', `Lire ${track.title}`);
+            card.onclick = () => void startDownload();
+            card.onkeydown = event => {
+                if (event.target !== card || !['Enter', ' '].includes(event.key)) return;
+                event.preventDefault();
+                card.click();
+            };
+        }
+        // Same outcome actions as the YouTube results: like and the contextual
+        // menu — adding to a playlist lives inside the menu now, like YouTube.
+        const actions = document.createElement('div');
+        actions.className = 'youtube-card-actions';
+        const likeWrap = document.createElement('span');
+        likeWrap.innerHTML = this.likeButtonMarkup(song).replace('class="song-like"', 'class="song-like soundcloud-like"');
+        const like = likeWrap.querySelector('button.song-like');
+        if (like) {
+            like.onclick = event => {
+                event.stopPropagation();
+                void this.toggleDiscoveredTrackLike(song);
+            };
+        }
+        const options = document.createElement('button');
+        options.type = 'button';
+        options.className = 'youtube-options soundcloud-options';
+        options.textContent = '⋯';
+        options.setAttribute('aria-label', 'Options du morceau');
+        options.title = 'Options du morceau';
+        options.setAttribute('aria-haspopup', 'true');
+        options.onclick = event => {
+            event.stopPropagation();
+            this.openSongActionMenu(event.currentTarget, song, { discovered: true });
+        };
+        actions.append(likeWrap, options);
+        // Result cards show the track artwork, like the YouTube thumbnails;
+        // the artist profile photo stays reserved to the profile header.
+        card.append(this.soundcloudArtworkElement(track.artwork), copy, actions);
+        this.bindQueueSwipe(card, song);
+        return card;
+    },
+
+    // Défilement horizontal du titre des cartes morceaux, partagé YouTube et
+    // SoundCloud. Un seul observer par conteneur recalcule toutes les paires;
+    // la classe ne dépend que de la distance, la media query CSS seule décide
+    // de l'animation (préférence de mouvement suivie en direct). Aucun timer
+    // permanent, et chaque remplacement de résultats déconnecte l'observer
+    // du conteneur avant d'enregistrer le nouveau.
+    releaseTrackTitleScrolling(container) {
+        this.trackTitleObservers?.get(container)?.disconnect();
+        this.trackTitleObservers?.delete(container);
+    },
+
+    applyTrackTitleScrolling(container) {
+        this.trackTitleObservers ??= new Map();
+        this.releaseTrackTitleScrolling(container);
+        if (!container || typeof ResizeObserver === 'undefined') return;
+        const pairs = [...container.querySelectorAll('.track-title')]
+            .map(viewport => ({ viewport, content: viewport.firstElementChild }))
+            .filter(({ content }) => Boolean(content));
+        if (pairs.length === 0) return;
+        const refresh = () => {
+            for (const { viewport, content } of pairs) {
+                const distance = Math.max(0, content.scrollWidth - viewport.clientWidth);
+                viewport.classList.toggle('track-title-overflow', distance > 0);
+                viewport.style.setProperty('--track-title-shift', `${-distance}px`);
+                viewport.style.setProperty('--track-title-duration', `${Math.max(6, Math.round(distance / 12))}s`);
+            }
+        };
+        const observer = new ResizeObserver(refresh);
+        for (const { viewport, content } of pairs) {
+            observer.observe(viewport);
+            observer.observe(content);
+        }
+        refresh();
+        this.trackTitleObservers.set(container, observer);
+    },
+
+    async searchSoundCloud() {
+        const state = this.soundcloudSearchState;
+        const query = document.getElementById('query_sc')?.value.trim();
+        const status = document.getElementById('soundcloud-status');
+        const results = document.getElementById('results-sc');
+        if (!state?.enabled || !query || query.length > 120 || !status || !results) return;
+        const request = ++state.request;
+        status.textContent = 'Recherche en cours…';
+        this.releaseTrackTitleScrolling(results);
+        results.replaceChildren();
+        const data = await this.apiFetch('/soundcloud/search', 'POST', { query });
+        if (this.soundcloudSearchState !== state || state.request !== request) return;
+        if (!Array.isArray(data?.tracks)) {
+            status.textContent = 'La recherche SoundCloud a échoué. Réessaie dans un instant.';
+            return;
+        }
+        const cards = [];
+        for (const track of data.tracks) {
+            const card = this.soundcloudTrackCard(track, state);
+            if (card) cards.push(card);
+        }
+        results.replaceChildren(...cards);
+        this.applyTrackTitleScrolling(results);
+        status.textContent = cards.length ? '' : 'Aucun résultat SoundCloud.';
+    },
+
+    async openSoundCloudArtistProfile(trackUrl) {
+        const permalink = soundcloudTrackPermalink(trackUrl);
+        const status = document.getElementById('soundcloud-status');
+        const results = document.getElementById('results-sc');
+        if (!permalink || !status || !results) return;
+        const slug = new URL(permalink).pathname.split('/').filter(Boolean)[0];
+        // Own state: any search or tab status render still in flight is
+        // silently discarded, including the checks that opened this view.
+        const state = { enabled: false, downloadEnabled: false, request: 0 };
+        const request = ++state.request;
+        this.soundcloudSearchState = state;
+        status.textContent = 'Chargement du profil SoundCloud…';
+        const header = document.createElement('div');
+        header.className = 'soundcloud-profile-header';
+        const back = document.createElement('button');
+        back.type = 'button';
+        back.className = 'btn-small';
+        back.textContent = '← Retour à la recherche';
+        back.onclick = () => {
+            this.resetSoundCloudTab();
+            void this.openSoundCloudTab();
+        };
+        const profileTitle = document.createElement('h2');
+        profileTitle.textContent = slug;
+        const avatarSlot = this.soundcloudAvatarElement(null, { size: 'profile' });
+        header.append(back, avatarSlot, profileTitle);
+        results.replaceChildren(header);
+        this.releaseTrackTitleScrolling(results);
+        const [statusData, profileData] = await Promise.all([
+            this.apiFetch('/soundcloud/status').catch(() => null),
+            this.apiFetch(`/soundcloud/artist/${encodeURIComponent(slug)}`).catch(() => null)
+        ]);
+        if (this.soundcloudSearchState !== state || state.request !== request) return;
+        state.enabled = statusData?.enabled === true;
+        state.downloadEnabled = statusData?.downloadEnabled === true;
+        if (!Array.isArray(profileData?.tracks)) {
+            // The back button stays: the failure is recoverable locally.
+            status.textContent = 'Le profil SoundCloud est indisponible.';
+            return;
+        }
+        if (typeof profileData.name === 'string' && profileData.name.trim()) {
+            profileTitle.textContent = profileData.name.trim();
+        }
+        // The real profile photo replaces the loading placeholder, still with
+        // the same fallback if it is missing or fails to load.
+        avatarSlot.replaceWith(this.soundcloudAvatarElement(profileData.avatar, { size: 'profile' }));
+        const cards = [];
+        for (const track of profileData.tracks) {
+            const card = this.soundcloudTrackCard(track, state);
+            if (card) cards.push(card);
+        }
+        results.replaceChildren(header, ...cards);
+        this.applyTrackTitleScrolling(results);
+        status.textContent = cards.length ? '' : 'Aucun morceau public pour cet artiste.';
+    },
+
     async searchYoutube() {
         const query = document.getElementById('query_yt').value.trim();
         if (!query) return;
         const filter = document.getElementById('youtube-search-filter')?.value || 'all';
 
+        this.releaseTrackTitleScrolling(this.ytResults);
         this.ytResults.innerHTML = '<p class="youtube-empty">Recherche en cours…</p>';
         const data = await this.apiFetch('/send_search_youtube', 'POST', { arg: query, type: filter });
         if (!data) {
@@ -567,11 +862,11 @@ async confirmAddSong(playlistName) {
             }
 
             return `
-                <div class="video-card ${isPlaylist ? 'playlist-result-card' : ''}" data-id="${this.escapeHtml(id)}" data-kind="${isPlaylist ? 'playlist' : 'video'}">
+                <div class="video-card ${isPlaylist ? 'playlist-result-card' : 'track-card'}" data-id="${this.escapeHtml(id)}" data-kind="${isPlaylist ? 'playlist' : 'video'}">
                     <img src="${this.escapeHtml(thumbnail)}" alt="" loading="lazy">
                     ${isPlaylist ? '<span class="result-badge">Playlist</span>' : ''}
-                    <div class="youtube-card-copy"><p>${title}</p><span class="youtube-channel">${isPlaylist ? this.escapeHtml(item.snippet.channelTitle || 'YouTube') : artistLinksMarkup({ type: 'youtube', title: item.snippet.title, channelTitle: item.snippet.channelTitle })}</span></div>
-                    ${isPlaylist ? '<button type="button" class="btn-small import-youtube-playlist">Importer playlist</button>' : `<div class="youtube-card-actions"><button type="button" class="btn-small youtube-add" aria-label="Ajouter à une playlist">+ Ajouter</button><button type="button" class="song-like youtube-like" aria-label="Aimer ce morceau" title="Aimer ce morceau">♡</button><button type="button" class="youtube-options" aria-label="Options du morceau" title="Options du morceau" aria-haspopup="true">⋯</button></div>`}
+                    <div class="youtube-card-copy"><p class="${isPlaylist ? '' : 'track-title'}" ${isPlaylist ? '' : `title="${title}"`}>${isPlaylist ? title : `<span>${title}</span>`}</p><span class="youtube-channel">${isPlaylist ? this.escapeHtml(item.snippet.channelTitle || 'YouTube') : artistLinksMarkup({ type: 'youtube', title: item.snippet.title, channelTitle: item.snippet.channelTitle })}</span></div>
+                    ${isPlaylist ? '<button type="button" class="btn-small import-youtube-playlist">Importer playlist</button>' : `<div class="youtube-card-actions"><button type="button" class="song-like youtube-like" aria-label="Aimer ce morceau" title="Aimer ce morceau">♡</button><button type="button" class="youtube-options" aria-label="Options du morceau" title="Options du morceau" aria-haspopup="true">⋯</button></div>`}
                 </div>
             `;
         }).join('') || '<div class="youtube-empty"><h2>Aucun résultat</h2><p>Essaie un autre titre ou le nom de l’artiste.</p></div>';
@@ -595,10 +890,6 @@ async confirmAddSong(playlistName) {
                 event.preventDefault();
                 card.click();
             };
-            card.querySelector('.youtube-add').onclick = event => {
-                event.stopPropagation();
-                void this.openAddModal(song);
-            };
             card.querySelector('.youtube-options').onclick = event => {
                 event.stopPropagation();
                 this.openSongActionMenu(event.currentTarget, song, { discovered: true });
@@ -609,6 +900,7 @@ async confirmAddSong(playlistName) {
             };
             this.bindQueueSwipe(card, song);
         });
+        this.applyTrackTitleScrolling(this.ytResults);
 
         this.ytResults.querySelectorAll('.import-youtube-playlist').forEach(button => {
             button.onclick = (e) => {

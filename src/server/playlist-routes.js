@@ -9,6 +9,8 @@ import { RequestValidationError, resolveStoredFile, safeStoredFileName, sanitize
 import { logger } from './logger.js';
 import { randomUUID } from 'node:crypto';
 import { PLAYLIST_ARCHIVE_FORMAT, validatePlaylistArchive } from './playlist-transfer.js';
+import { createRateLimit } from './rate-limit.js';
+import { soundCloudTrackCover } from './soundcloud.js';
 
 export function registerPlaylistRoutes(app, {
 	authEnabled: AUTH_ENABLED, store: youplayerStore, localSongDir: LOCAL_SONG_DIR,
@@ -17,7 +19,55 @@ export function registerPlaylistRoutes(app, {
 }) {
 	const { playlistFilesForRequest, playlistItemsForRequest, playlistSummariesForRequest,
 		appendPlaylistItemsForRequest, deletePlaylistItemForRequest, playlistTracksForRequest,
-		setTrackLikedForRequest, renamePlaylistForRequest } = playlistAccess;
+		setTrackLikedForRequest, renamePlaylistForRequest, updatePlaylistItemArtworkForRequest } = playlistAccess;
+
+	// Backfill ciblé des pochettes SoundCloud de consultations passées. Une
+	// requête = au plus 20 items d'une même consultation, chaque item est
+	// revalidé (clé, type, absence d'image) et résolu via le cache oEmbed
+	// partagé ; aucun échec ne sort jamais, aucune réponse ne mentionne quoi
+	// que ce soit d'un autre compte.
+	const backfillArtworkLimit = createRateLimit({ windowMs: 60_000, max: 10 });
+	app.post('/soundcloud/artwork/backfill', requireAuth, backfillArtworkLimit, async (req, res) => {
+		res.set('Cache-Control', 'no-store');
+		const entries = Array.isArray(req.body?.items) ? req.body.items.slice(0, 20) : null;
+		const results = [];
+		if (!Array.isArray(req.body?.items) || req.body.items.length > 20) {
+			return res.status(400).json({ error: 'Requête de pochette invalide' });
+		}
+		for (const entry of entries) {
+			const playlist = normalizePlaylistName(entry?.playlist);
+			const index = Number(entry?.index);
+			const key = typeof entry?.key === 'string' ? entry.key : null;
+			const baseline = { playlist, index: Number.isInteger(index) ? index : -1, artwork: null, updated: false };
+			if (!playlist || !Number.isInteger(index) || index < 0 || !key) {
+				results.push(baseline);
+				continue;
+			}
+			try {
+				const item = (await playlistItemsForRequest(req, playlist))[index];
+				if (!item || item.type !== 'soundcloud'
+					|| (typeof item.albumCoverURL === 'string' && item.albumCoverURL)
+					|| (typeof item.thumbnail === 'string' && item.thumbnail)
+					|| trackLikeKey(item) !== key) {
+					results.push(baseline);
+					continue;
+				}
+				const artwork = await soundCloudTrackCover(item.url);
+				if (!artwork) {
+					// Échec toléré : aucune écriture, la consultation reste utile.
+					results.push(baseline);
+					continue;
+				}
+				const updated = await updatePlaylistItemArtworkForRequest(req, { playlist, index, key, artwork });
+				results.push({ playlist, index, artwork, updated: Boolean(updated && !updated.__unchanged) });
+			} catch {
+				// Une course ou une écriture perdue renvoie l'entrée de base.
+				results.push(baseline);
+			}
+		}
+		res.json({ results });
+	});
+
 	app.post('/playlist/rename', requireAuth, async (req, res) => {
 		try {
 			const renamed = await renamePlaylistForRequest(req, req.body?.playlist, req.body?.title);

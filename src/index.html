@@ -48,6 +48,7 @@
     <nav class="actions-add" aria-label="Ajouter de la musique">
       <a href="#" data-view="add_youtube" class="nav-link btn-add" aria-label="Ajouter une musique YouTube">+ YouTube</a>
       <a href="#" data-view="add_spotify" class="nav-link btn-add" aria-label="Ajouter une musique Spotify">+ Spotify</a>
+      <a href="#" data-view="add_soundcloud" class="nav-link btn-add" aria-label="Rechercher sur SoundCloud">SoundCloud</a>
       <a href="#" data-view="add_local" class="nav-link btn-add" aria-label="Ajouter une musique locale">+ Mes fichiers</a>
     </nav>
   </div>
@@ -189,6 +190,23 @@
         <div id="results-yt" class="results-grid" aria-live="polite">
           <div class="youtube-empty"><span aria-hidden="true">♫</span><h2>La musique commence ici</h2><p>Recherche un morceau ou une playlist pour commencer.</p></div>
         </div>
+      </section>
+
+      <section id="view-add_soundcloud" class="view">
+        <header class="youtube-header">
+          <span class="youtube-eyebrow">DÉCOUVRIR · SOUNDCLOUD</span>
+          <h1>SoundCloud</h1>
+          <p>Recherche des morceaux et télécharge-les pour les lire dans YouPlayer.</p>
+          <form id="soundcloud-search-form" class="youtube-search" role="search">
+            <label for="query_sc">Rechercher sur SoundCloud</label>
+            <div class="youtube-search-field">
+              <input type="search" id="query_sc" placeholder="Un titre, un artiste…" maxlength="120" autocomplete="off" required disabled>
+              <button type="submit" id="btn-search-sc" class="btn-primary" disabled>Rechercher</button>
+            </div>
+          </form>
+          <p id="soundcloud-status" role="status"></p>
+        </header>
+        <div id="results-sc" class="results-grid" aria-live="polite"></div>
       </section>
 
       <section id="view-add_local" class="view">
@@ -364,9 +382,7 @@
     </div>
 
     <footer class="player-controls" aria-label="Lecture en cours">
-      <div id="miniPlayerProgress" class="mini-player-progress" role="progressbar" aria-label="Progression du morceau" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-        <span></span>
-      </div>
+      <input id="miniPlayerProgress" class="mini-player-progress" type="range" min="0" max="100" value="0" step="0.1" disabled aria-label="Position de lecture dans le mini-lecteur">
       <div class="current-track">
         <div id="player-artwork" class="player-artwork player-artwork-placeholder" aria-hidden="true">
           <span>♫</span>
@@ -411,8 +427,11 @@
         </div>
 
         <div class="now-playing-copy">
-          <strong id="overlay-title">Aucun titre en lecture</strong>
-          <span id="overlay-artist">Artiste inconnu</span>
+          <strong id="overlay-title" class="track-title"><span>Aucun titre en lecture</span></strong>
+          <div class="now-playing-byline">
+            <span id="overlay-artist">Artiste inconnu</span>
+            <span id="overlay-provider" class="now-playing-provider" hidden></span>
+          </div>
         </div>
 
         <div class="player-progress">

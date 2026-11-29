@@ -1,6 +1,8 @@
 import path from "path";
 import { spotifyArtists } from '../client-utils.js';
 import { getYoutubeId } from "./media-utils.js";
+import { canonicalSoundCloudTrackUrl } from './soundcloud-download.js';
+import { validSoundCloudMediaUrl } from './soundcloud.js';
 import { normalizePlaylistName, normalizePseudo, normalizeRole } from "./stores/store-utils.js";
 
 export class RequestValidationError extends Error {
@@ -179,6 +181,36 @@ export function sanitizeTrackInput(song, { allowLocal = true } = {}) {
 			...(Number.isFinite(Number(song.duration_ms)) && Number(song.duration_ms) > 0
 				&& Number(song.duration_ms) <= 86400000 ? { duration_ms: Math.round(Number(song.duration_ms)) } : {}),
 			id: ''
+		};
+	}
+
+	if (type === "soundcloud") {
+		// Persistent SoundCloud metadata stays minimal and CDN-only: one
+		// canonical public permalink, the display fields, and at most one
+		// public cover. The albumCoverURL slot can carry the public cover
+		// (cards, replays) or, for a session track, the private session
+		// artwork route — which the CDN guard always refuses. The internal
+		// marker then restores the only persistable cover. Queue ids, signed
+		// URLs, tokens and every other image field never reach a stored
+		// playlist, and an invalid cover never costs the track itself.
+		let canonical;
+		try {
+			canonical = canonicalSoundCloudTrackUrl(song.url);
+		} catch (error) {
+			throw new RequestValidationError("Lien SoundCloud invalide");
+		}
+		const cover = validSoundCloudMediaUrl(song.albumCoverURL)
+			?? validSoundCloudMediaUrl(song.__publicArtwork)
+			?? "";
+		return {
+			type: "soundcloud",
+			url: canonical,
+			title: cleanOptionalString(song.title || song.name || "Titre inconnu"),
+			artist: cleanOptionalString(song.artist || song.channelTitle
+				|| artistIdentities.map(artist => artist.name).join(', ')),
+			album: "",
+			albumCoverURL: cover,
+			trackNumber: 0
 		};
 	}
 
