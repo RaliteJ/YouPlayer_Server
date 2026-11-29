@@ -104,6 +104,19 @@ test("opening a stream transitions to playing and natural ffmpeg completion remo
 	assert.deepEqual(children.map(({ child }) => child.signals), [["SIGTERM"], []]);
 });
 
+test("SoundCloud HLS streams through ffmpeg without fragment files", async () => {
+	const { manager, children } = createHarness(async () => "https://soundcloud.com/7darzh/birfday");
+	const owner = { userId: "user-a", sessionId: "session-a" };
+	const stream = manager.createStream({ owner, track: { type: "soundcloud" } });
+	try {
+		await manager.openStream(stream.id, owner, new PassThrough());
+		assert.deepEqual(children[0].args.slice(0, 6), [
+			"--ignore-config", "--format", "bestaudio/best", "--downloader", "m3u8:ffmpeg", "--no-playlist"
+		]);
+		assert.equal(children.length, 2);
+	} finally { manager.stopAll("test_cleanup"); }
+});
+
 test("stopping a stream terminates both processes and invalidates the id", async () => {
 	const { manager, children } = createHarness();
 	const stream = manager.createStream({
