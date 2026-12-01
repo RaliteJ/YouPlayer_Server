@@ -15,7 +15,7 @@ Cette procédure concerne une **première installation**, dans un dossier perman
 - Un accès à GitHub et aux images publiques GHCR pour l’installation et les mises à jour.
 - Assez d’espace pour conserver l’ancienne et la nouvelle paire d’images.
 
-Installer avec un compte utilisateur, sans lancer `install.sh` avec sudo. Pour que
+Installer avec un compte utilisateur, sans lancer `youplayer` avec sudo. Pour que
 le service utilisateur reste actif après déconnexion et redémarrage, activer une
 fois sa persistance (cette commande demande les droits administrateur de l’hôte) :
 
@@ -37,9 +37,17 @@ sha256sum -c SHA256SUMS
 mkdir youplayer
 tar -xzf youplayer-install.tar.gz -C youplayer
 cd youplayer
-./install.sh podman
-# Ou, avec Docker Engine système : ./install.sh docker
+./youplayer podman
+# Ou, avec Docker Engine système : ./youplayer docker
 ```
+
+Pour contrôler les dépendances et la disponibilité du moteur **sans installer**,
+utiliser `./youplayer check podman` (ou `./youplayer check docker`). L’installation
+effectue aussi ce contrôle avant la saisie des identifiants : présence de
+`systemctl`, `loginctl`, du moteur choisi et, pour Podman, de `podman-compose`,
+compatibilité de l’architecture, accès au moteur, disponibilité de Compose,
+session systemd utilisateur et persistance (`linger`). Un outil manquant est
+signalé avant tout téléchargement ou démarrage.
 
 L’archive provient de la release officielle par HTTPS. Le checksum détecte une
 corruption du téléchargement ; il ne remplace pas la confiance dans cette source.
@@ -74,6 +82,38 @@ systemctl --user status youplayer-updates.service
 systemctl --user restart youplayer-updates.service
 ```
 
+### Arrêter ou désinstaller
+
+Depuis le dossier de l’installation de release, avec le même compte que lors de
+l’installation et sans `sudo` :
+
+```bash
+./youplayer stop        # arrêt complet, également après redémarrage de l’hôte
+./youplayer uninstall   # désinstallation locale sans effacer les données
+```
+
+`stop` désactive le service systemd utilisateur, attend son arrêt puis arrête
+tous les conteneurs de la release, Redis compris. Les conteneurs et leurs images
+restent disponibles. Pour reprendre après `stop`, lancer
+`systemctl --user enable --now youplayer-updates.service`.
+
+`uninstall` retire aussi l’unité systemd, les conteneurs, leurs réseaux privés
+et les références locales des images YouPlayer (backend et frontend, y compris
+les anciennes versions encore répertoriées). Les images partagées comme Redis
+ne sont pas supprimées. Le dossier, `.env`, l’état local, les médias et les volumes
+(comptes, sessions, certificats) sont conservés. Une première installation ne
+réutilise pas automatiquement ces volumes : ne les effacez pas pour contourner
+ce contrôle.
+
+Ces commandes utilisent le moteur enregistré par la release et ne lisent pas
+`.env`. Elles refusent un autre dossier ou un projet lancé depuis le Compose
+de développement. Une installation incomplète sans configuration hôte ou un
+ancien pod Podman nécessitent une intervention manuelle ciblée. Les commandes
+nécessitent un exécutable de release qui les inclut ; un ancien binaire ne les
+reconnaît pas.
+
+### Dépannage
+
 Conserver `.env`, `.updates/host/`, `keys/`, `src/playlists/`, `src/local_song/`, les
 scripts de l’installation et les volumes des comptes, sessions et certificats.
 Les installations dans `/tmp`, `/var/tmp` et `/run` sont refusées : le service doit
@@ -87,7 +127,7 @@ supprimer les volumes pour la relancer. Examiner l’état et le diagnostic loca
 `.updates/host/last-command.log` ; voir [UPDATES.md](UPDATES.md). Ces journaux sont privés.
 
 Pour afficher les étapes du script d'installation sans afficher les identifiants,
-lancez `YOUPLAYER_INSTALL_DEBUG=1 ./install.sh podman` (ou remplacez `podman`
+lancez `YOUPLAYER_INSTALL_DEBUG=1 ./youplayer podman` (ou remplacez `podman`
 par `docker`).
 
 Un dossier neuf sur le même compte ne constitue pas une machine vierge : les
@@ -110,4 +150,4 @@ pod empêche également la création du backend hors pod.
 Les installations existantes depuis Git/Compose nécessitent une migration explicite
 conservant leurs montages et volumes. L’installateur ne les convertit pas automatiquement.
 Le dépôt Git reste utilisable pour développer et construire manuellement les images ;
-`install.sh` attend les fichiers d’une archive de release, notamment son manifeste signé.
+`youplayer` attend les fichiers d’une archive de release, notamment son manifeste signé.

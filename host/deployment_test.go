@@ -229,7 +229,7 @@ func TestInstall(t *testing.T) {
 	must(t, install(root, home, "podman", exe, false, strings.NewReader("synthetic\x00synthetic-password"), f.run))
 	unit, err := os.ReadFile(filepath.Join(home, ".config/systemd/user/youplayer-updates.service"))
 	must(t, err)
-	if !strings.Contains(string(unit), " service\n") || strings.Contains(string(unit), "node") {
+	if !strings.Contains(string(unit), `ExecStart="`+exe+`" service`+"\n") {
 		t.Fatal(string(unit))
 	}
 	calls := strings.Join(f.calls, "\n")

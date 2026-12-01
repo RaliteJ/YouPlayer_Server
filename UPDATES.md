@@ -124,7 +124,7 @@ installation déjà en place, mettre à jour l'image backend ne remplace ni le b
 doivent être migrés depuis l'archive vérifiée de la même release avant d'utiliser
 **Enregistrer et appliquer**. Garder une copie des anciens fichiers, arrêter puis
 redémarrer `youplayer-updates.service`, et vérifier sa santé. Ne pas relancer
-`install.sh` sur une installation existante et ne pas supprimer les volumes.
+`youplayer` sur une installation existante et ne pas supprimer les volumes.
 
 La distribution n’embarque ni `.env`, ni données, ni médias, ni clé privée, ni journaux.
 La première publication et l’installation sur une machine vierge doivent être

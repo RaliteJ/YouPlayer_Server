@@ -130,10 +130,10 @@ sha256sum -c SHA256SUMS
 mkdir youplayer
 tar -xzf youplayer-install.tar.gz -C youplayer
 cd youplayer
-./install.sh podman
+./youplayer podman
 ```
 
-Avec Docker, remplacez la dernière commande par `./install.sh docker`.
+Avec Docker, remplacez la dernière commande par `./youplayer docker`.
 
 L'installateur demande le compte administrateur, génère les secrets, télécharge
 les images puis démarre les services. N'utilisez pas `sudo` et n'installez pas
@@ -215,7 +215,7 @@ jour ou une récupération.
 
 ## Développement
 
-Un clone Git sert au développement ; `install.sh` fonctionne uniquement depuis
+Un clone Git sert au développement ; `youplayer` fonctionne uniquement depuis
 l'archive d'une release officielle.
 
 ```bash

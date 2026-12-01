@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { validateManifest, verifyManifest, PLATFORMS } from './release-channel.mjs';
 
 export const installerFiles = [
-  'install.sh', 'docker-compose.release.yml', 'INSTALL.md', 'UPDATES.md', 'LICENSE', 'keys/release-public-key.pem',
+  'youplayer', 'docker-compose.release.yml', 'INSTALL.md', 'UPDATES.md', 'LICENSE', 'keys/release-public-key.pem',
   'bin/youplayer-host-linux-amd64', 'bin/youplayer-host-linux-arm64'
 ];
 
@@ -29,7 +29,7 @@ export async function packageRelease({ root, output, manifest, privateKey }) {
       const destination = path.join(stage, file);
       await fs.mkdir(path.dirname(destination), { recursive: true });
       await fs.copyFile(source, destination);
-      await fs.chmod(destination, file === 'install.sh' || file.startsWith('bin/') ? 0o755 : 0o644);
+      await fs.chmod(destination, file === 'youplayer' || file.startsWith('bin/') ? 0o755 : 0o644);
     }
     const metadata = JSON.stringify(envelope) + '\n';
     await fs.writeFile(path.join(stage, 'youplayer-release.json'), metadata);

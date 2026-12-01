@@ -71,6 +71,9 @@ func runCommand(root, program string, args, env []string) (string, error) {
 	timeout := 30 * time.Second
 	if program == "podman-compose" || program == "docker" && len(args) > 0 && args[0] == "compose" {
 		timeout = 5 * time.Minute
+	} else if program == "systemctl" && len(args) > 2 && (args[1] == "stop" || args[1] == "disable" && args[2] == "--now") {
+		// Let systemd wait for an in-flight update to finish within TimeoutStopSec.
+		timeout = 16 * time.Minute
 	} else if len(args) > 0 && (args[0] == "pull" || args[0] == "load") {
 		timeout = 10 * time.Minute
 	}
@@ -125,6 +128,12 @@ func runCommand(root, program string, args, env []string) (string, error) {
 }
 func (d *deployment) engine(args ...string) (string, error) {
 	return d.run(d.config.Engine, args, os.Environ())
+}
+func (d *deployment) projectLabel() string {
+	if d.config.Engine == "podman" {
+		return "io.podman.compose.project"
+	}
+	return "com.docker.compose.project"
 }
 func (d *deployment) compose(args ...string) error {
 	env, err := composeEnvironment(d.root, os.Environ())
@@ -192,11 +201,13 @@ func (d *deployment) assertFresh() error {
 
 type container struct {
 	ID     string `json:"Id"`
+	Pod    string
 	Config struct {
 		Image  string
 		Labels map[string]string
 	}
 	State struct {
+		Running     bool
 		Status      string
 		Health      struct{ Status string }
 		Healthcheck struct{ Status string }
@@ -204,11 +215,7 @@ type container struct {
 }
 
 func (d *deployment) inspect() (map[string]container, error) {
-	label := "com.docker.compose.project"
-	if d.config.Engine == "podman" {
-		label = "io.podman.compose.project"
-	}
-	value, err := d.engine("ps", "-a", "-q", "--filter", "label="+label+"="+project)
+	value, err := d.engine("ps", "-a", "-q", "--filter", "label="+d.projectLabel()+"="+project)
 	if err != nil {
 		return nil, err
 	}

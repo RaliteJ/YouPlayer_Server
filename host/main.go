@@ -15,6 +15,12 @@ import (
 	"time"
 )
 
+const updatesUnit = "youplayer-updates.service"
+
+func updatesUnitFile(home string) string {
+	return filepath.Join(home, ".config/systemd/user", updatesUnit)
+}
+
 func loadKey(root string) (ed25519.PublicKey, error) {
 	data, err := os.ReadFile(filepath.Join(root, "keys/release-public-key.pem"))
 	if err != nil {
@@ -90,7 +96,7 @@ func install(root, home, engine, executable string, check bool, input io.Reader,
 	if strings.TrimSpace(linger) != "yes" {
 		return errors.New("Activer la persistance : sudo loginctl enable-linger \"$USER\".")
 	}
-	unitFile := filepath.Join(home, ".config/systemd/user/youplayer-updates.service")
+	unitFile := updatesUnitFile(home)
 	for _, file := range []string{filepath.Join(root, ".updates/host/config.json"), unitFile} {
 		present, err := exists(file)
 		if err != nil {
@@ -122,7 +128,7 @@ func install(root, home, engine, executable string, check bool, input io.Reader,
 		}
 		parts := strings.Split(string(data), "\x00")
 		if len(parts) != 2 {
-			return errors.New("Lancer ./install.sh dans un terminal interactif.")
+			return errors.New("Lancer ./youplayer dans un terminal interactif.")
 		}
 		pseudo, password = parts[0], parts[1]
 	}
@@ -165,7 +171,7 @@ func install(root, home, engine, executable string, check bool, input io.Reader,
 	if _, err = run("systemctl", "--user", "daemon-reload"); err != nil {
 		return err
 	}
-	if _, err = run("systemctl", "--user", "enable", "--now", "youplayer-updates.service"); err != nil {
+	if _, err = run("systemctl", "--user", "enable", "--now", updatesUnit); err != nil {
 		return err
 	}
 	fmt.Println("YouPlayer est prêt : https://ADRESSE_DU_SERVEUR:8443\nConnectez-vous avec le compte admin, puis créez un compte user pour écouter.")
@@ -270,8 +276,15 @@ func main() {
 		if len(os.Args) == 2 && os.Args[1] == "service" {
 			return serve(root)
 		}
+		if len(os.Args) == 2 && (os.Args[1] == "stop" || os.Args[1] == "uninstall") {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return err
+			}
+			return maintain(root, home, os.Args[1] == "uninstall", nil)
+		}
 		if len(os.Args) < 2 || len(os.Args) > 3 || (os.Args[1] != "check" && os.Args[1] != "install") {
-			return errors.New("Lancer ./install.sh [podman|docker] depuis une archive de release.")
+			return errors.New("Lancer ./youplayer [podman|docker|stop|uninstall] depuis une archive de release.")
 		}
 		engine := "podman"
 		if len(os.Args) == 3 {
