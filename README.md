@@ -1,6 +1,6 @@
 # YouPlayer Server
 
-Serveur musical personnel et auto-hébergé pour réunir YouTube, Spotify et vos
+Serveur musical personnel et auto-hébergé pour réunir YouTube, Spotify, Soundcloud et vos
 fichiers audio dans une seule interface web.
 
 ## 📋 Sommaire
@@ -17,9 +17,9 @@ fichiers audio dans une seule interface web.
 
 ## Ce que vous pouvez faire
 
-- rechercher de la musique sur YouTube et Spotify ;
+- rechercher de la musique sur YouTube, Spotify et SoundCloud ;
 - créer des playlists et ajouter vos fichiers audio ;
-- exporter et importer vos playlists en JSON depuis les paramètres (liens YouTube et Spotify, sans les fichiers audio locaux) ;
+- exporter et importer vos playlists en JSON depuis les paramètres (liens YouTube, Spotify et SoundCloud, sans les fichiers audio locaux) ;
 - ajouter les morceaux individuels en tête de playlist, sans inverser les imports ;
 - renommer une playlist depuis son aperçu dans la bibliothèque, sans interrompre la lecture ;
 - ouvrir la fiche Spotify d’un artiste depuis les listes et le lecteur ;
