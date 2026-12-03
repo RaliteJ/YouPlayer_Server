@@ -47,6 +47,16 @@ Seul `integration_engineer` consolide ce fichier. Une attribution ne lance pas u
 
 16 novembre 2026 — Server YP-003 : lectures ordinaires de comptes PostgreSQL découplées de la table Spotify historique ; aucun jeton chiffré chargé par `findUserByPseudo` ou `findUserById`. Tests ciblés : 53/53 passent. Les anciennes méthodes de stockage et les données antérieures restent à traiter séparément.
 
+1er décembre 2026 — Server `YP-PR35-CONFIG-UX`, `pm_server`, base `bc0cdb5` : onglet Configuration dédié, variables regroupées et commandes adaptées à leur type. Le contrat `/admin/config` reste identique : état de présence uniquement, envoi des changements explicites. Contrôles locaux : 17 tests de la vue compte et 57 tests HTTP/service passent ; le banc synthétique confirme le choix `false`, l’effacement `null` et l’omission des champs inchangés. Le scénario navigateur est adapté mais Chromium est absent du conteneur ; rendu réel et déploiement non vérifiés.
+
+1er décembre 2026 — Server `YP-CONFIG-PROVIDERS`, `pm_server`, base `bc0cdb5` (`feat/config/local_release_config`) : sections YouTube, Spotify et SoundCloud dans Admin → Configuration, accents rouge, vert et orange, diagnostics existants réunis dans le même onglet. Contrats et valeurs inchangés. Deux scénarios Chromium passent avec données synthétiques et fenêtres de 320 à 1280 px ; 47 tests ciblés vue compte et services passent. Aucun déploiement.
+
+1er décembre 2026 — Server `YP-LOCAL-RELEASE-ZIP`, `pm_server`, base `bc0cdb5` : `scripts/ci-release-local.mjs` construit un ZIP de première installation pour Linux natif avec un manifeste signé localement et deux images à importer. Le binaire de test a son projet Compose, son unité systemd et son port local distincts. Suites Go officielle et preview ciblée, `go vet` et cinq tests Node install/signature réussis ; création, extraction, sommes SHA-256 et `youplayer check` vérifiés avec Go réel et moteurs simulés. Build conteneur et installation réelle restent à vérifier sur l’hôte ; aucune publication.
+
+2 décembre 2026 — Server `YP-PURGE-REINSTALL`, base `bc0cdb5` (`feat/config/local_release_config`) : purge conditionnée à une confirmation sur terminal, limitée aux volumes et fichiers de l’installation ; la désinstallation normale conserve les données. Réinstallation dans le même dossier avec le moteur, le volume et la configuration conservés ; la version provient du manifeste installé signé. Suite Go officielle, tests ciblés Go preview, `go vet`, dix tests Node et contrôle terminal/entrée redirigée réussis. Moteur et systemd simulés ; aucune opération sur un serveur réel ni publication.
+
+2 décembre 2026 — Server `YP-CONFIG-FIELD-HELP`, `pm_server`, base `bc0cdb5` : sous chaque champ d’Admin → Configuration, aide repliable fermée par défaut ; 28 descriptions spécifiques et un message générique pour les clés inconnues. L’ouverture n’active pas l’enregistrement ; `/admin/config` inchangé. Deux scénarios Chromium ciblés (clic, clavier, 320 à 1280 px) et 35 tests Node réussis. Aucun déploiement.
+
 Pour chaque tâche active, consigner seulement : date, responsable actif, fichiers réservés, résultat, commandes et résultats utiles, validations restantes et prochaine action. Relever branche et HEAD avec les modifications locales à la reprise. Pas de logs sensibles.
 
 ## Preuves de mise en place

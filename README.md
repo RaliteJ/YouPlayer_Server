@@ -205,7 +205,7 @@ au répertoire `src` utilisé par npm.
 
 Pour une installation issue d'une release :
 
-1. ouvrez **Admin → Intégrations → Version du serveur** ;
+1. ouvrez **Admin → Mises à jour → Version du serveur** ;
 2. cliquez sur **Vérifier les nouvelles releases** ;
 3. vérifiez la version proposée, puis cliquez sur **Installer la version**.
 

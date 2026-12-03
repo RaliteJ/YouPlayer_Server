@@ -27,12 +27,12 @@ case "${1:-podman}" in
     installer_check_only=1
     ;;
   podman|docker)
-    [[ $# -le 1 ]] || { echo 'Usage : ./youplayer [podman|docker|check|stop|uninstall]' >&2; exit 1; }
+    [[ $# -le 1 ]] || { echo 'Usage : ./youplayer [podman|docker|check|stop|uninstall] (purge complète : ./youplayer uninstall --purge)' >&2; exit 1; }
     installer_engine=${1:-podman}
     installer_check_only=0
     ;;
   *)
-    echo 'Usage : ./youplayer [podman|docker|check|stop|uninstall]' >&2
+    echo 'Usage : ./youplayer [podman|docker|check|stop|uninstall] (purge complète : ./youplayer uninstall --purge)' >&2
     exit 1
     ;;
 esac

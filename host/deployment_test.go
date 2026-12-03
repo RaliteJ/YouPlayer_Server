@@ -22,6 +22,7 @@ type engineFixture struct {
 	volumes                string
 	recreate               bool
 	backendID              string
+	unitLoaded             bool
 }
 
 func (f *engineFixture) run(p string, a, env []string) (string, error) {
@@ -42,6 +43,12 @@ func (f *engineFixture) run(p string, a, env []string) (string, error) {
 	if a[0] == "volume" {
 		return f.volumes, nil
 	}
+	if p == "systemctl" && len(a) > 1 && a[1] == "show" {
+		if f.unitLoaded {
+			return "LoadState=loaded\nWorkingDirectory=/synthetic\n", nil
+		}
+		return "LoadState=not-found\n", nil
+	}
 	if a[0] == "ps" {
 		if f.active {
 			return "backend-id\nfrontend-id", nil
@@ -49,7 +56,8 @@ func (f *engineFixture) run(p string, a, env []string) (string, error) {
 		return "", nil
 	}
 	if a[0] == "image" {
-		return `[{"Os":"linux","Architecture":"` + runtime.GOARCH + `"}]`, nil
+		_, id, _ := strings.Cut(a[len(a)-1], ":")
+		return `[{"Id":"sha256:` + id + `","Os":"linux","Architecture":"` + runtime.GOARCH + `"}]`, nil
 	}
 	if a[0] == "inspect" {
 		values := []container{}

@@ -64,8 +64,8 @@ Ouvrir **https://ADRESSE_DU_SERVEUR:8443**, se connecter avec le compte admin pu
 créer un compte **user** pour la musique. Le certificat initial est autosigné ;
 configurer un certificat adapté avant un usage public.
 
-La version et les mises à jour sont dans **Admin → Intégrations → Version du serveur**.
-La configuration de la release se modifie dans **Admin → Intégrations → Configuration locale**.
+La version et les mises à jour sont dans **Admin → Mises à jour → Version du serveur**.
+La configuration de la release se modifie dans **Admin → Configuration**.
 Les valeurs existantes restent masquées : saisir uniquement celles à remplacer, puis
 cliquer sur **Enregistrer et appliquer**. Le service hôte conserve `.env` privé,
 recrée le backend et vérifie sa santé. En cas d'échec, il rétablit l'ancien fichier
@@ -112,6 +112,41 @@ ancien pod Podman nécessitent une intervention manuelle ciblée. Les commandes
 nécessitent un exécutable de release qui les inclut ; un ancien binaire ne les
 reconnaît pas.
 
+### Purger complètement une installation
+
+```bash
+./youplayer uninstall --purge
+```
+
+Après les mêmes contrôles qu’une désinstallation (dossier, configuration hôte,
+unité systemd, conteneurs, manifeste signé de l’archive), la commande affiche le
+dossier, le projet et la liste exacte des données supprimées, puis demande de
+taper exactement `SUPPRIMER`. Toute autre saisie, un EOF ou un terminal non
+interactif n’effacent rien. La purge retire ensuite les volumes
+`<projet>_youplayer_data`, `<projet>_redis_data` et `<projet>_frontend_certs`
+(noms exacts, sans `--force` ni prune ; les autres projets sont ignorés et le
+moteur refuse les volumes encore utilisés), puis `.env`, le contenu de
+`src/playlists` et de `src/local_song`, et enfin l’état `.updates` en dernier.
+Les scripts et fichiers d’installation (binaire, Compose, clé, docs) et tout
+fichier étranger sont conservés. Si un volume refuse d’être supprimé, aucun
+fichier de données n’est touché : corriger puis relancer la purge. Ce parcours
+vaut pour une release officielle comme pour une release locale de test.
+
+### Réinstaller sans perdre les données
+
+Après un `./youplayer uninstall` **sans purge**, relancer
+`./youplayer podman` (ou `docker`) depuis le **même dossier** : l’installateur
+détecte la configuration hôte conservée et repart de la dernière version
+installée et signée, même si l’archive d’origine est plus ancienne. Il vérifie
+le fichier `.env` privé (les identifiants admin ne sont pas redemandés),
+l’absence d’unité systemd et de conteneurs du projet, et exige le
+volume `<projet>_youplayer_data` : il refuse sinon de repartir silencieusement
+sans comptes. Les mêmes contrôles refusent un dossier neuf sans état, un moteur
+différent de celui enregistré, ou des restaurations en attente
+(`transaction.json`, `config-backup`). Le préflight `check` reste sans
+mutation. Les étapes de téléchargement, d’activation et de santé sont celles
+d’une installation normale.
+
 ### Dépannage
 
 Conserver `.env`, `.updates/host/`, `keys/`, `src/playlists/`, `src/local_song/`, les
@@ -151,3 +186,52 @@ Les installations existantes depuis Git/Compose nécessitent une migration expli
 conservant leurs montages et volumes. L’installateur ne les convertit pas automatiquement.
 Le dépôt Git reste utilisable pour développer et construire manuellement les images ;
 `youplayer` attend les fichiers d’une archive de release, notamment son manifeste signé.
+
+## Construire et installer une release locale de test
+
+Depuis un clone du dépôt, construire localement les deux images, le binaire hôte
+et un ZIP de test installable, sans publier ni toucher aux releases officielles :
+
+```bash
+node scripts/ci-release-local.mjs docker /chemin/youplayer-local-test.zip
+# Ou, avec Podman : node scripts/ci-release-local.mjs podman /chemin/youplayer-local-test.zip
+```
+
+Construire sur Linux AMD64 ou ARM64, pour la même architecture que la machine de
+test. Il faut Docker ou Podman, Go (`YOUPLAYER_GO` pour un chemin explicite), Node.js,
+Git, `tar` et `python3`. Les Dockerfiles utilisent les fichiers présents dans le
+clone, y compris les changements non commités. Les tests Go du service hôte
+s’exécutent avant le build ; le ZIP n’écrase jamais un fichier existant.
+
+Sur la machine de test, extraire le ZIP dans un dossier de travail. Utiliser le
+même moteur pour charger les images et installer. Le dossier `youplayer-test`
+doit être neuf et permanent (hors de `/tmp`, `/var/tmp` et `/run`) :
+
+```bash
+unzip youplayer-local-test.zip
+sha256sum -c SHA256SUMS
+# Charger les deux images de test localement :
+docker load -i youplayer-images.tar     # ou : podman load -i youplayer-images.tar
+mkdir youplayer-test && tar -xzf youplayer-install.tar.gz -C youplayer-test && cd youplayer-test
+./youplayer check docker    # vérifie les prérequis et les deux images locales
+./youplayer docker          # installation complète avec saisie du compte admin
+```
+
+La release de test utilise le projet Compose `youplayer-preview`, sa propre
+unité `youplayer-preview-updates.service` et l’adresse `https://127.0.0.1:18443`.
+Une ancienne installation de test et ses volumes sont refusés par le contrôle
+de première installation. Les images YouPlayer sont chargées depuis le ZIP ; la
+construction des images et le téléchargement de Redis peuvent nécessiter Internet.
+Ce ZIP permet de tester l’installation et la santé des services, indépendamment
+du canal de publication et de mise à jour officiel.
+
+Arrêter avec `./youplayer stop` ou désinstaller avec `./youplayer uninstall`
+depuis le dossier de test. La désinstallation conserve les volumes : une
+réinstallation dans le même dossier les exige et les réutilise sans redemander
+les identifiants. Avant de relancer une release de test après une
+désinstallation, recharger les images du même ZIP : `uninstall` retire les
+références locales des images YouPlayer, y compris celles de test —
+`podman load -i youplayer-images.tar` (ou `docker load`) puis
+`./youplayer podman` (ou `docker`). Pour tout effacer, utiliser
+`./youplayer uninstall --purge` (confirmation `SUPPRIMER`), qui supprime aussi
+les volumes et données de l’installation de test.

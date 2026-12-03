@@ -306,8 +306,9 @@
       <section id="view-admin" class="view">
         <h1>Admin</h1>
         <div class="admin-tabs" role="tablist" aria-label="Gestion du serveur">
-          <button id="admin-tab-integrations" class="admin-tab" type="button" role="tab" aria-controls="admin-pane-integrations" aria-selected="true" tabindex="0">Intégrations</button>
+          <button id="admin-tab-integrations" class="admin-tab" type="button" role="tab" aria-controls="admin-pane-integrations" aria-selected="true" tabindex="0">Mises à jour</button>
           <button id="admin-tab-accounts" class="admin-tab" type="button" role="tab" aria-controls="admin-pane-accounts" aria-selected="false" tabindex="-1">Comptes</button>
+          <button id="admin-tab-config" class="admin-tab" type="button" role="tab" aria-controls="admin-pane-config" aria-selected="false" tabindex="-1">Configuration</button>
           <button id="admin-tab-history" class="admin-tab" type="button" role="tab" aria-controls="admin-pane-history" aria-selected="false" tabindex="-1">Historique</button>
           <button id="admin-tab-unplayable" class="admin-tab" type="button" role="tab" aria-controls="admin-pane-unplayable" aria-selected="false" tabindex="-1">Musiques injouables</button>
           <button id="admin-tab-security" class="admin-tab" type="button" role="tab" aria-controls="admin-pane-security" aria-selected="false" tabindex="-1">Sécurité</button>
@@ -325,6 +326,21 @@
             <p class="muted">La mise à jour inclut les dépendances npm validées. L’installation interrompt brièvement la lecture. En cas d’échec du démarrage, le service tente de rétablir la version précédente.</p>
             <p class="muted">La vérification consulte GitHub uniquement sur demande. Vous choisissez quand installer.</p>
           </section>
+        </div>
+        <div id="admin-pane-config" class="admin-layout admin-tab-panel" role="tabpanel" aria-labelledby="admin-tab-config" tabindex="0" hidden>
+          <section class="admin-panel" aria-labelledby="admin-config-title">
+            <h2 id="admin-config-title">Configuration locale</h2>
+            <p class="muted">Les valeurs restent sur le serveur. Laissez un champ sur « Ne pas modifier » ou vide pour conserver la valeur actuelle ; « Effacer la valeur » vide la ligne correspondante. L’enregistrement redémarre le service : la lecture est brièvement interrompue, et changer le secret de session déconnecte les utilisateurs.</p>
+            <p class="muted">Le pseudo et le mot de passe admin initial ne servent qu’à créer le premier compte. Pour modifier un compte existant, utilisez l’onglet Comptes.</p>
+            <form id="admin-config-form">
+              <div id="admin-config-fields"></div>
+              <div class="admin-config-actions">
+                <button type="submit" class="btn-primary" disabled>Enregistrer et appliquer</button>
+                <button type="reset" class="btn-small" id="admin-config-reset">Annuler les saisies</button>
+              </div>
+            </form>
+            <p id="admin-config-status" role="status" aria-live="polite"></p>
+          </section>
           <section class="admin-panel" aria-labelledby="admin-integrations-title">
             <h2 id="admin-integrations-title">Connexions aux services</h2>
             <div class="integration-row"><span>API YouTube</span><strong id="admin-youtube-status" class="integration-status">Chargement…</strong></div>
@@ -333,16 +349,6 @@
             <p id="admin-integrations-last-check" class="muted" aria-live="polite">Aucune vérification effectuée.</p>
             <button id="admin-integrations-check" type="button" class="btn-small">Vérifier les connexions</button>
             <p class="muted">Les contrôles sont lancés uniquement avec ce bouton et utilisent un peu de quota YouTube. OAuth vérifie les identifiants de l’application, pas une connexion personnelle.</p>
-          </section>
-          <section class="admin-panel" aria-labelledby="admin-config-title">
-            <h2 id="admin-config-title">Configuration locale</h2>
-            <p class="muted">Les valeurs restent sur le serveur. Saisissez uniquement celles à remplacer ; les champs vides restent inchangés. Le redémarrage interrompt brièvement la lecture et un changement du secret de session déconnecte les utilisateurs.</p>
-            <p class="muted">Le pseudo et le mot de passe admin dans ce fichier servent à créer le premier compte. Pour modifier un compte existant, utilisez l’onglet Comptes.</p>
-            <form id="admin-config-form">
-              <div id="admin-config-fields"></div>
-              <button type="submit" class="btn-primary">Enregistrer et appliquer</button>
-            </form>
-            <p id="admin-config-status" role="status" aria-live="polite"></p>
           </section>
         </div>
         <div id="admin-pane-accounts" class="admin-layout admin-tab-panel" role="tabpanel" aria-labelledby="admin-tab-accounts" tabindex="0" hidden>

@@ -67,20 +67,11 @@ func verifyManifest(e envelope, key ed25519.PublicKey) (manifest, error) {
 	if json.Unmarshal(data, &m) != nil {
 		return m, failure("invalid-release")
 	}
-	if m.Schema != 3 || m.Contract != 1 || m.DataVersion != 1 || !m.RollbackCompatible || !versionPattern.MatchString(m.Version) || !commitPattern.MatchString(m.Commit) || m.Sequence < 1 || m.Sequence > 9007199254740991 || len(m.Platforms) != 2 {
+	if m.Schema != 3 || m.Contract != 1 || m.DataVersion != 1 || !m.RollbackCompatible || !versionPattern.MatchString(m.Version) || !commitPattern.MatchString(m.Commit) || m.Sequence < 1 || m.Sequence > 9007199254740991 {
 		return m, failure("incompatible-release")
 	}
-	for _, platform := range []string{"linux/amd64", "linux/arm64"} {
-		refs := m.Platforms[platform]
-		if len(refs) != 2 {
-			return m, failure("invalid-release")
-		}
-		for _, service := range services {
-			prefix := "ghcr.io/ralitej/youplayer-server-" + service + "@sha256:"
-			if !strings.HasPrefix(refs[service], prefix) || !digestPattern.MatchString(strings.TrimPrefix(refs[service], prefix)) {
-				return m, failure("invalid-release")
-			}
-		}
+	if err := validateReleasePlatforms(m); err != nil {
+		return m, err
 	}
 	return m, nil
 }

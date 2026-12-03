@@ -1,5 +1,88 @@
 import { publicErrorMessage } from './client-utils.js';
 
+// Groupes et libellés de la page Configuration (affichage seulement). Les
+// clés inconnues vont dans « Autres variables » ; la clé brute reste visible
+// en secondaire ; le statut ne prétend jamais connaître la valeur.
+const ADMIN_CONFIG_GROUPS = [
+    { title: 'Serveur et lecture', keys: new Set([
+        'PORT', 'YOUPLAYER_LOG_LEVEL', 'YOUPLAYER_SESSION_SECRET', 'YOUPLAYER_SESSION_MAX_AGE_MS',
+        'YOUPLAYER_COOKIE_SECURE', 'YOUPLAYER_TRUST_PROXY', 'YOUPLAYER_REQUIRE_ORIGIN', 'YOUPLAYER_CORS_ORIGINS',
+        'YOUPLAYER_ADMIN_PSEUDO', 'YOUPLAYER_ADMIN_PASSWORD', 'YOUPLAYER_MUSIQ_DIR', 'YOUPLAYER_LOCAL_SONG_DIR',
+        'YOUPLAYER_REDIS_URL',
+        'FIRST_TRACK_SPECIAL_STREAM', 'FIRST_TRACK_SPECIAL_STREAM_NEXT', 'FIRST_TRACK_STREAM_START_TIMEOUT_MS',
+        'FIRST_TRACK_STREAM_MAX_DURATION_MS', 'YOUPLAYER_DOWNLOAD_CONCURRENCY', 'YOUPLAYER_UPLOAD_MAX_BYTES'
+    ]) },
+    { title: 'YouTube', service: 'youtube', keys: new Set([
+        'YOUPLAYER_YOUTUBE_API_KEY'
+    ]) },
+    { title: 'Spotify', service: 'spotify', keys: new Set([
+        'YOUPLAYER_SPOTIFY_CLIENT_ID', 'YOUPLAYER_SPOTIFY_CLIENT_SECRET', 'YOUPLAYER_SPOTIFY_REDIRECT_URI'
+    ]) },
+    { title: 'SoundCloud', service: 'soundcloud', keys: new Set([
+        'YOUPLAYER_SOUNDCLOUD_ENABLED', 'YOUPLAYER_SOUNDCLOUD_WEB_SEARCH_ENABLED',
+        'YOUPLAYER_SOUNDCLOUD_DOWNLOAD_ENABLED', 'YOUPLAYER_SOUNDCLOUD_CLIENT_ID', 'YOUPLAYER_SOUNDCLOUD_CLIENT_SECRET'
+    ]) }
+];
+
+const ADMIN_CONFIG_FIELDS = {
+    PORT: { label: 'Port d’écoute', kind: 'number',
+        help: 'Port TCP d’écoute du serveur HTTP backend. Le changer demande un redémarrage du service.' },
+    YOUPLAYER_LOG_LEVEL: { label: 'Niveau de journalisation', kind: 'loglevel',
+        help: 'Niveau de détail des journaux du backend : debug, info, warn, error ou silent.' },
+    YOUPLAYER_SESSION_SECRET: { label: 'Secret de session', kind: 'secret',
+        help: 'Secret signant les cookies de session. Le changer déconnecte tous les comptes.' },
+    YOUPLAYER_SESSION_MAX_AGE_MS: { label: 'Durée de session (millisecondes)', kind: 'number',
+        help: 'Durée de vie maximale d’une session, en millisecondes.' },
+    YOUPLAYER_COOKIE_SECURE: { label: 'Cookies sécurisés (HTTPS)', kind: 'boolean',
+        help: 'Quand activé, les cookies de session ne sont envoyés qu’en HTTPS.' },
+    YOUPLAYER_TRUST_PROXY: { label: 'Proxy de confiance', kind: 'boolean',
+        help: 'N’activer que derrière un proxy inverse de confiance : les en-têtes X-Forwarded-* déterminent alors l’origine et l’adresse des clients.' },
+    YOUPLAYER_REQUIRE_ORIGIN: { label: 'Exiger l’origine sur les écritures', kind: 'boolean',
+        help: 'Quand activé, les requêtes d’écriture doivent présenter une origine autorisée.' },
+    YOUPLAYER_CORS_ORIGINS: { label: 'Origines CORS autorisées', kind: 'secret',
+        help: 'Origines tierces autorisées à appeler l’API, séparées par des virgules. Vide, aucune origine tierce n’est acceptée.' },
+    YOUPLAYER_YOUTUBE_API_KEY: { label: 'Clé API YouTube', kind: 'secret',
+        help: 'Clé API YouTube Data du serveur, utilisée pour la recherche et les diagnostics.' },
+    YOUPLAYER_REDIS_URL: { label: 'Adresse du serveur Redis', kind: 'secret',
+        help: 'Adresse du serveur Redis qui stocke les sessions. Redis est requis en production lorsque l’authentification est activée.' },
+    YOUPLAYER_UPLOAD_MAX_BYTES: { label: 'Taille maximum d’upload (octets)', kind: 'number',
+        help: 'Taille maximum d’un fichier téléversé, en octets.' },
+    YOUPLAYER_DOWNLOAD_CONCURRENCY: { label: 'Téléchargements simultanés', kind: 'number',
+        help: 'Nombre de récupérations de flux menées en parallèle.' },
+    FIRST_TRACK_SPECIAL_STREAM: { label: 'Flux privé du premier titre', kind: 'boolean',
+        help: 'Active le flux privé du premier titre. Désactivé, aucun flux de ce type n’est relayé.' },
+    FIRST_TRACK_SPECIAL_STREAM_NEXT: { label: 'Enchaîner après le flux privé', kind: 'boolean',
+        help: 'Autorise le passage manuel au titre suivant pendant le flux privé du premier titre.' },
+    FIRST_TRACK_STREAM_START_TIMEOUT_MS: { label: 'Délai de démarrage du flux (millisecondes)', kind: 'number',
+        help: 'Délai d’attente du démarrage du flux privé, en millisecondes.' },
+    FIRST_TRACK_STREAM_MAX_DURATION_MS: { label: 'Durée maximale du flux (millisecondes)', kind: 'number',
+        help: 'Durée maximale du flux privé, en millisecondes.' },
+    YOUPLAYER_SPOTIFY_CLIENT_ID: { label: 'Identifiant client Spotify', kind: 'secret',
+        help: 'Identifiant de l’application Spotify utilisé par le diagnostic du serveur. La connexion à un compte personnel passe par le Bridge local.' },
+    YOUPLAYER_SPOTIFY_CLIENT_SECRET: { label: 'Secret client Spotify', kind: 'secret',
+        help: 'Secret client de l’application Spotify, requis avec l’identifiant client.' },
+    YOUPLAYER_SPOTIFY_REDIRECT_URI: { label: 'URI de redirection Spotify', kind: 'secret',
+        help: 'URL de retour déclarée pour l’application Spotify. Elle fait partie des réglages vérifiés avant le diagnostic OAuth du serveur.' },
+    YOUPLAYER_SOUNDCLOUD_ENABLED: { label: 'API officielle SoundCloud', kind: 'boolean',
+        help: 'Active l’API officielle SoundCloud. Les deux identifiants client (ID et secret) sont requis.' },
+    YOUPLAYER_SOUNDCLOUD_WEB_SEARCH_ENABLED: { label: 'Recherche web SoundCloud', kind: 'boolean',
+        help: 'Active la recherche web SoundCloud, indépendamment de l’API officielle.' },
+    YOUPLAYER_SOUNDCLOUD_DOWNLOAD_ENABLED: { label: 'Téléchargement SoundCloud', kind: 'boolean',
+        help: 'Avec un compte connecté, autorise le téléchargement et le relais de lecture des flux SoundCloud.' },
+    YOUPLAYER_SOUNDCLOUD_CLIENT_ID: { label: 'Identifiant client SoundCloud', kind: 'secret',
+        help: 'Identifiant client de l’API SoundCloud, requis avec le secret client.' },
+    YOUPLAYER_SOUNDCLOUD_CLIENT_SECRET: { label: 'Secret client SoundCloud', kind: 'secret',
+        help: 'Secret client de l’API SoundCloud.' },
+    YOUPLAYER_ADMIN_PSEUDO: { label: 'Pseudo admin initial', kind: 'secret',
+        help: 'Pseudo du premier compte admin, créé à la première installation seulement. Les comptes existants se modifient dans l’onglet Comptes.' },
+    YOUPLAYER_ADMIN_PASSWORD: { label: 'Mot de passe admin initial', kind: 'secret',
+        help: 'Mot de passe du premier compte admin, utilisé à la première installation seulement. Les comptes existants se modifient dans l’onglet Comptes.' },
+    YOUPLAYER_MUSIQ_DIR: { label: 'Dossier du cache audio', kind: 'secret',
+        help: 'Dossier du cache audio sur le serveur. Les fichiers existants sont conservés.' },
+    YOUPLAYER_LOCAL_SONG_DIR: { label: 'Dossier des fichiers locaux', kind: 'secret',
+        help: 'Dossier des fichiers locaux proposés à la lecture.' }
+};
+
 // Preserve the app origin and the shared App receiver for account and logout actions.
 export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fetch(...args) }) {
     return {
@@ -78,6 +161,7 @@ export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fe
             }
             if (focus) tab.focus();
             if (tab.id === 'admin-tab-unplayable') void this.fetchUnplayableTracks();
+            if (tab.id === 'admin-tab-config') void this.fetchAdminConfig();
         },
 
         bindAdminTabs() {
@@ -99,6 +183,19 @@ export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fe
                     this.selectAdminTab(tabs[next], true);
                 };
             });
+            // Bouton d'état du formulaire Configuration : inactif tant
+            // qu'aucune saisie, et réévalué après une annulation.
+            const configForm = document.getElementById('admin-config-form');
+            if (configForm) {
+                configForm.addEventListener('input', () => this.refreshConfigSubmitState());
+                configForm.addEventListener('change', () => this.refreshConfigSubmitState());
+                configForm.addEventListener('reset', () => setTimeout(() => {
+                    // Le reset natif réarme aussi les saisies désactivées par
+                    // une suppression explicite.
+                    for (const field of configForm.querySelectorAll('[data-config-name]')) field.disabled = false;
+                    this.refreshConfigSubmitState();
+                }, 0));
+            }
         },
 
         renderAuthState() {
@@ -106,6 +203,14 @@ export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fe
             if (this.renderedAccountId !== account) {
                 this.renderedAccountId = account;
                 this.accountRevision = (this.accountRevision || 0) + 1;
+                // Un nouveau compte repart d'un panneau Configuration vierge :
+                // aucune saisie ni état d'un compte précédent ne subsiste.
+                this.adminConfigFields?.replaceChildren();
+                this.adminConfigLoading = false;
+                this.adminConfigSending = false;
+                this.adminConfigIncompatible = false;
+                if (this.adminConfigStatus) this.adminConfigStatus.textContent = '';
+                this.refreshConfigSubmitState();
             }
             window.YouPlayerAndroid?.setAccount?.(this.currentUser?.role === 'admin' ? null : account)?.catch?.(() => {
                 this.showNotice?.('Connexion Spotify locale indisponible. Réessaie depuis le bouton Spotify.', true);
@@ -551,60 +656,217 @@ export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fe
 
         async fetchAdminConfig() {
             if (this.currentUser?.role !== 'admin') return;
+            if (this.adminConfigLoading) return;
+            const userId = this.currentUser?.id;
+            const revision = this.accountRevision;
+            const isCurrentAdmin = () => this.accountRevision === revision
+                && this.currentUser?.id === userId && this.currentUser?.role === 'admin';
+            // Un changement de compte vide toute saisie en cours : aucune
+            // saisie d'un autre compte n'est réutilisée.
+            if (this.adminConfigOwner !== userId) {
+                this.adminConfigOwner = userId;
+                this.adminConfigFields?.replaceChildren();
+                this.adminConfigIncompatible = false;
+            }
+            this.adminConfigLoading = true;
+            this.refreshConfigSubmitState();
             try {
                 const response = await fetchImpl(`${API_URL}/admin/config`, { credentials: 'include', signal: AbortSignal.timeout(10000) });
-                if (response.status === 503) { this.adminConfigForm.querySelector('button[type="submit"]').disabled = true; this.adminConfigStatus.textContent = 'Mettez à jour le service hôte et le Compose depuis l’archive de release pour modifier la configuration.'; return; }
+                // Ignore a response from a previous account revision.
+                if (!isCurrentAdmin()) return;
+                if (response.status === 503) {
+                    this.adminConfigIncompatible = true;
+                    this.adminConfigForm.querySelector('button[type="submit"]').disabled = true;
+                    this.adminConfigStatus.textContent = 'Mettez à jour le service hôte et le Compose depuis l’archive de release pour modifier la configuration.';
+                    return;
+                }
                 if (!response.ok) throw new Error('Configuration unavailable');
-                this.adminConfigForm.querySelector('button[type="submit"]').disabled = false;
+                this.adminConfigIncompatible = false;
                 const data = await response.json();
-                if (this.currentUser?.role !== 'admin') return;
+                if (!isCurrentAdmin()) return;
+                // A draft in the form is never wiped by a reload or a tab switch.
+                if (this.hasConfigDraft()) {
+                    this.adminConfigStatus.textContent = 'Modifications non enregistrées conservées. Actualisez la page pour recharger les clés.';
+                    return;
+                }
+                this.adminConfigOwner = userId;
                 this.adminConfigFields.replaceChildren();
-                for (const [name, present] of Object.entries(data.keys || {}).sort(([a], [b]) => a.localeCompare(b))) {
-                    const row = document.createElement('div');
-                    const label = document.createElement('label');
-                    label.textContent = `${name} (${present ? 'renseignée' : 'vide'})`;
-                    const input = document.createElement('input');
-                    input.type = 'password'; input.name = name; input.autocomplete = 'new-password';
-                    input.placeholder = 'Laisser vide pour conserver';
-                    label.append(input);
-                    const clear = document.createElement('label');
-                    const checkbox = document.createElement('input');
-                    checkbox.type = 'checkbox'; checkbox.name = `clear:${name}`;
-                    clear.append(checkbox, ' Effacer la valeur');
-                    row.append(label, clear);
-                    this.adminConfigFields.append(row);
+                const keys = Object.entries(data.keys || {}).sort(([a], [b]) => a.localeCompare(b));
+                const seen = new Set();
+                for (const group of ADMIN_CONFIG_GROUPS) {
+                    const groupKeys = keys.filter(([name]) => group.keys.has(name));
+                    if (groupKeys.length === 0) continue;
+                    this.adminConfigFields.append(this.renderAdminConfigGroup(group.title, groupKeys, group.service));
+                    for (const [name] of groupKeys) seen.add(name);
+                }
+                const otherKeys = keys.filter(([name]) => !seen.has(name));
+                if (otherKeys.length > 0) {
+                    this.adminConfigFields.append(this.renderAdminConfigGroup('Autres variables', otherKeys));
                 }
                 this.adminConfigStatus.textContent = 'Configuration chargée. Les valeurs secrètes ne sont pas affichées.';
             } catch { this.adminConfigStatus.textContent = 'Configuration indisponible.'; }
+            finally {
+                this.adminConfigLoading = false;
+                this.refreshConfigSubmitState();
+            }
+        },
+
+        hasConfigDraft() {
+            for (const field of this.adminConfigFields.querySelectorAll('[data-config-name]')) {
+                if (field.value) return true;
+                const clear = this.adminConfigForm.elements.namedItem(`clear:${field.dataset.configName}`);
+                if (clear?.checked) return true;
+            }
+            return false;
+        },
+
+        renderAdminConfigGroup(title, keys, service) {
+            const group = document.createElement('fieldset');
+            group.className = 'admin-config-group';
+            if (service) group.dataset.service = service;
+            const legend = document.createElement('legend');
+            legend.textContent = title;
+            group.append(legend);
+            for (const [name, present] of keys) {
+                group.append(this.renderAdminConfigRow(name, present === true));
+            }
+            return group;
+        },
+
+        renderAdminConfigRow(name, present) {
+            const known = Object.hasOwn(ADMIN_CONFIG_FIELDS, name) ? ADMIN_CONFIG_FIELDS[name] : null;
+            const kind = known ? known.kind : 'secret';
+            const row = document.createElement('div');
+            row.className = 'admin-config-row';
+            const labelBlock = document.createElement('div');
+            labelBlock.className = 'admin-config-label';
+            const label = document.createElement('label');
+            label.textContent = known ? known.label : name;
+            label.htmlFor = `config-field-${name}`;
+            const keyTag = document.createElement('code');
+            keyTag.textContent = name;
+            const state = document.createElement('span');
+            state.className = 'admin-config-state';
+            state.textContent = present ? 'Renseignée' : 'Non renseignée';
+            labelBlock.append(label, keyTag, state);
+            // Aide repliable : texte spécifique pour une clé connue, fallback
+            // honnête sinon. Le détail vit dans le formulaire, mais sans
+            // champ : l'ouverture n'inscrit rien dans le brouillon.
+            const help = document.createElement('details');
+            help.className = 'admin-config-help';
+            const helpSummary = document.createElement('summary');
+            helpSummary.textContent = 'Explication';
+            helpSummary.setAttribute('aria-label', `Explication : ${known ? known.label : name}`);
+            const helpText = document.createElement('p');
+            helpText.textContent = known ? known.help : 'Variable non répertoriée : consultez la documentation du serveur.';
+            help.append(helpSummary, helpText);
+            labelBlock.append(help);
+
+            const control = document.createElement('div');
+            control.className = 'admin-config-control';
+            let input;
+            if (kind === 'boolean' || kind === 'loglevel') {
+                input = document.createElement('select');
+                input.name = name; input.id = `config-field-${name}`;
+                input.dataset.configName = name;
+                input.autocomplete = 'off';
+                const options = kind === 'boolean'
+                    ? [['', 'Ne pas modifier'], ['true', 'Activé'], ['false', 'Désactivé']]
+                    : [['', 'Ne pas modifier'], ['debug', 'debug'], ['info', 'info'], ['warn', 'warn'], ['error', 'error'], ['silent', 'silent']];
+                for (const [value, text] of options) {
+                    const option = document.createElement('option');
+                    option.value = value; option.textContent = text;
+                    input.append(option);
+                }
+            } else if (kind === 'number') {
+                input = document.createElement('input');
+                input.type = 'number'; input.min = '1'; input.step = '1';
+                input.name = name; input.id = `config-field-${name}`;
+                input.dataset.configName = name;
+                input.placeholder = 'Ne pas modifier';
+            } else {
+                input = document.createElement('input');
+                input.type = 'password'; input.autocomplete = 'new-password';
+                input.name = name; input.id = `config-field-${name}`;
+                input.dataset.configName = name;
+                input.placeholder = 'Ne pas modifier';
+            }
+            input.addEventListener('input', () => this.refreshConfigSubmitState());
+            control.append(input);
+            // Contrôle de suppression uniquement pour une clé renseignée :
+            // rien à effacer sinon. Il désactive le remplacement pendant la
+            // suppression, et le reset natif le réarme via le listener reset.
+            if (present) {
+                const clear = document.createElement('label');
+                clear.className = 'admin-config-clear';
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox'; checkbox.name = `clear:${name}`;
+                checkbox.addEventListener('change', () => {
+                    // Une suppression explicite désactive le remplacement.
+                    input.disabled = checkbox.checked;
+                    if (checkbox.checked) input.value = '';
+                    this.refreshConfigSubmitState();
+                });
+                clear.append(checkbox, ' Effacer la valeur');
+                control.append(clear);
+            }
+            row.append(labelBlock, control);
+            return row;
+        },
+
+        refreshConfigSubmitState() {
+            const form = this.adminConfigForm;
+            const button = form?.querySelector('button[type="submit"]');
+            if (!button || this.adminConfigIncompatible) return;
+            let dirty = false;
+            for (const field of this.adminConfigFields.querySelectorAll('[data-config-name]')) {
+                const clear = form.elements.namedItem(`clear:${field.dataset.configName}`);
+                if (clear?.checked || field.value) { dirty = true; break; }
+            }
+            button.disabled = !dirty || this.adminConfigLoading || this.adminConfigSending;
         },
 
         async saveAdminConfig(event) {
             event.preventDefault();
             if (this.currentUser?.role !== 'admin') return;
+            if (this.adminConfigLoading || this.adminConfigSending || this.adminConfigIncompatible) return;
+            const userId = this.currentUser?.id;
+            const revision = this.accountRevision;
+            const isCurrentAdmin = () => this.accountRevision === revision
+                && this.currentUser?.id === userId && this.currentUser?.role === 'admin';
             const form = this.adminConfigForm;
-            const values = {};
-            for (const input of this.adminConfigFields.querySelectorAll('input[type="password"]')) {
-                const clear = form.elements.namedItem(`clear:${input.name}`);
-                if (clear?.checked) values[input.name] = null;
-                else if (input.value) values[input.name] = input.value;
+            // Valeurs explicites seulement, string ou null. « Activé » vaut
+            // 'true', « Désactivé » la chaîne 'false' ; les champs non touchés
+            // sont omis. Les secrets sont envoyés tels que saisis (pas de trim).
+            const entries = [];
+            for (const field of this.adminConfigFields.querySelectorAll('[data-config-name]')) {
+                const clear = form.elements.namedItem(`clear:${field.dataset.configName}`);
+                if (clear?.checked) { entries.push([field.dataset.configName, null]); continue; }
+                const value = String(field.value ?? '');
+                if (value) entries.push([field.dataset.configName, value]);
             }
-            if (!Object.keys(values).length) { this.adminConfigStatus.textContent = 'Aucune modification à appliquer.'; return; }
+            if (!entries.length) { this.adminConfigStatus.textContent = 'Aucune modification à appliquer.'; return; }
+            const values = Object.fromEntries(entries);
             const button = form.querySelector('button[type="submit"]');
             button.disabled = true;
+            this.adminConfigSending = true;
             this.adminConfigStatus.textContent = 'Enregistrement en cours…';
             try {
                 const response = await fetchImpl(`${API_URL}/admin/config`, {
                     method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ values }), signal: AbortSignal.timeout(10000)
                 });
+                if (!isCurrentAdmin()) return;
                 if (!response.ok) throw new Error('Configuration rejected');
                 const { requestId } = await response.json();
-                for (const input of this.adminConfigFields.querySelectorAll('input[type="password"]')) input.value = '';
+                form.reset();
+                for (const field of this.adminConfigFields.querySelectorAll('[data-config-name]')) field.disabled = false;
                 const until = Date.now() + 180000;
-                while (Date.now() < until && this.currentUser?.role === 'admin') {
+                while (Date.now() < until && isCurrentAdmin()) {
                     await new Promise(resolve => setTimeout(resolve, 2000));
                     try {
                         const statusResponse = await fetchImpl(`${API_URL}/admin/config`, { credentials: 'include', signal: AbortSignal.timeout(10000) });
+                        if (!isCurrentAdmin()) return;
                         if (statusResponse.status === 401 && Object.hasOwn(values, 'YOUPLAYER_SESSION_SECRET')) {
                             this.adminConfigStatus.textContent = 'La session a expiré après le changement du secret. Reconnectez-vous pour vérifier la configuration.';
                             return;
@@ -614,14 +876,22 @@ export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fe
                         if (state.requestId !== requestId || state.phase === 'configuring') continue;
                         if (state.phase !== 'configured') throw new Error('Configuration failed');
                         form.reset();
+                        for (const field of this.adminConfigFields.querySelectorAll('[data-config-name]')) field.disabled = false;
                         await this.fetchAdminConfig();
                         this.adminConfigStatus.textContent = 'Configuration appliquée.';
                         return;
                     } catch (error) { if (error.message === 'Configuration failed') throw error; }
                 }
+                if (!isCurrentAdmin()) return;
                 this.adminConfigStatus.textContent = 'Opération toujours en cours ; actualisez ce panneau pour vérifier.';
             } catch { this.adminConfigStatus.textContent = 'Configuration non appliquée. Vérifiez l’état du service avant de réessayer.'; }
-            finally { button.disabled = false; }
+            finally {
+                // Ne jamais déverrouiller la soumission d'un compte nouveau.
+                if (isCurrentAdmin()) {
+                    this.adminConfigSending = false;
+                    this.refreshConfigSubmitState();
+                }
+            }
         },
 
         async fetchReleaseStatus(check = false) {

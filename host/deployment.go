@@ -15,8 +15,6 @@ import (
 	"time"
 )
 
-const project = "youplayer-server"
-
 type configuration struct {
 	Engine   string `json:"engine"`
 	Project  string `json:"project"`
@@ -177,15 +175,26 @@ func (d *deployment) checkTools() error {
 	_, err = d.run("podman-compose", []string{"--version"}, os.Environ())
 	return err
 }
-func (d *deployment) assertFresh() error {
+// projectContainers signale la présence de conteneurs du projet, quel que soit
+// le label de composition utilisé (Docker ou Podman).
+func projectContainers(d *deployment) (bool, error) {
 	for _, label := range []string{"com.docker.compose.project", "io.podman.compose.project"} {
 		value, err := d.engine("ps", "-a", "-q", "--filter", "label="+label+"="+project)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if strings.TrimSpace(value) != "" {
-			return failure("deployment-changed")
+			return true, nil
 		}
+	}
+	return false, nil
+}
+
+func (d *deployment) assertFresh() error {
+	if present, err := projectContainers(d); err != nil {
+		return err
+	} else if present {
+		return failure("deployment-changed")
 	}
 	value, err := d.engine("volume", "ls", "--format", "{{.Name}}")
 	if err != nil {
@@ -197,6 +206,21 @@ func (d *deployment) assertFresh() error {
 		}
 	}
 	return nil
+}
+
+// volumeExists vérifie un nom exact de volume dans le moteur, sans préfixe ni
+// motif : une réinstallation exige le volume des données conservé.
+func (d *deployment) volumeExists(name string) (bool, error) {
+	value, err := d.engine("volume", "ls", "--format", "{{.Name}}")
+	if err != nil {
+		return false, err
+	}
+	for _, candidate := range strings.Fields(value) {
+		if candidate == name {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 type container struct {
@@ -321,16 +345,8 @@ func (d *deployment) resume(refs images) error {
 }
 func (d *deployment) pull(refs images) error {
 	for _, s := range services {
-		if _, err := d.engine("pull", refs[s]); err != nil {
+		if err := d.pullImage(refs[s]); err != nil {
 			return err
-		}
-		v, err := d.engine("image", "inspect", refs[s])
-		if err != nil {
-			return err
-		}
-		var values []struct{ Os, Architecture string }
-		if json.Unmarshal([]byte(v), &values) != nil || len(values) != 1 || values[0].Os+"/"+values[0].Architecture != d.config.Platform {
-			return failure("platform-mismatch")
 		}
 	}
 	return nil
