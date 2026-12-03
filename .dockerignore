@@ -25,6 +25,8 @@
 !src/manifest.webmanifest
 !src/library-tools.js
 !src/sponsorblock.js
+!src/artist-view.js
+!src/lyrics-view.js
 
 !src/icons/
 !src/icons/**

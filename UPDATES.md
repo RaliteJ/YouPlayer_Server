@@ -3,7 +3,7 @@
 ## Depuis l’interface admin
 
 Pour modifier la configuration locale d'une installation de release, ouvrir
-**Admin → Intégrations → Configuration locale**. Les secrets ne sont jamais
+**Admin → Configuration → Configuration locale**. Les secrets ne sont jamais
 renvoyés au navigateur. L'application des changements recrée le backend et
 conserve une copie privée de `.env` jusqu'à la vérification de santé. Une erreur
 restaure l'ancien fichier et les anciens réglages. Le nom du projet Compose
@@ -11,7 +11,7 @@ reste fixe pour préserver les volumes de l'installation.
 
 Pour une installation issue de l’archive de release :
 
-1. Ouvrir **Admin → Intégrations → Version du serveur**.
+1. Ouvrir **Admin → Mises à jour → Version du serveur**.
 2. Cliquer sur **Vérifier les nouvelles releases**. L’ouverture du panneau ne contacte pas GitHub.
 3. Consulter la version proposée et ses notes sur la page des releases officielles.
 4. Cliquer sur **Installer la version**, puis confirmer l’interruption temporaire de la lecture.
@@ -124,7 +124,7 @@ installation déjà en place, mettre à jour l'image backend ne remplace ni le b
 doivent être migrés depuis l'archive vérifiée de la même release avant d'utiliser
 **Enregistrer et appliquer**. Garder une copie des anciens fichiers, arrêter puis
 redémarrer `youplayer-updates.service`, et vérifier sa santé. Ne pas relancer
-`install.sh` sur une installation existante et ne pas supprimer les volumes.
+`youplayer` sur une installation existante et ne pas supprimer les volumes.
 
 La distribution n’embarque ni `.env`, ni données, ni médias, ni clé privée, ni journaux.
 La première publication et l’installation sur une machine vierge doivent être

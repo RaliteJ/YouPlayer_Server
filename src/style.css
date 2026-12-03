@@ -3061,6 +3061,146 @@ li:hover {
 }
 .admin-tab-panel[hidden] { display: none; }
 .admin-tab-panel { grid-template-columns: minmax(0, 1fr); }
+
+/* Configuration : groupes lisibles, lignes label/contrôle, sans débordement
+   mobile. */
+.admin-config-group {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid #3c3030;
+  border-radius: 12px;
+  min-width: 0;
+}
+
+.admin-config-group legend {
+  padding: 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+/* Accents par service : bordure gauche colorée et légende assortie,
+   lisibles sur le fond sombre existant. */
+.admin-config-group[data-service="youtube"] { border-left-color: #ff4e45; }
+.admin-config-group[data-service="spotify"] { border-left-color: #1ed760; }
+.admin-config-group[data-service="soundcloud"] { border-left-color: #ff8a43; }
+
+.admin-config-group[data-service="youtube"] legend { color: #ff8f88; }
+.admin-config-group[data-service="spotify"] legend { color: #1ed760; }
+.admin-config-group[data-service="soundcloud"] legend { color: #ff8a43; }
+
+.admin-config-group[data-service] {
+  border-left-width: 3px;
+}
+
+.admin-config-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 4px 14px;
+  align-items: center;
+  padding: 9px 0;
+  border-top: 1px solid #2a2a2a;
+}
+
+.admin-config-row:first-of-type {
+  border-top: 0;
+}
+
+.admin-config-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.admin-config-label label {
+  color: var(--text-main);
+}
+
+.admin-config-label code {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.admin-config-state {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.admin-config-help {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.admin-config-help summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.admin-config-help summary::-webkit-details-marker {
+  display: none;
+}
+
+.admin-config-help summary::before {
+  content: '▸';
+  display: inline-block;
+  margin-right: 4px;
+  transition: transform 0.15s ease;
+}
+
+.admin-config-help[open] summary::before {
+  transform: rotate(90deg);
+}
+
+.admin-config-help summary:focus-visible {
+  outline: 2px solid #1ed760;
+  outline-offset: 3px;
+}
+
+.admin-config-help p {
+  margin: 4px 0 0;
+}
+
+.admin-config-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.admin-config-control input,
+.admin-config-control select {
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.admin-config-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.admin-config-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+@media (max-width: 600px) {
+  .admin-config-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 #admin-pane-accounts { grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); }
 .security-rebuild {
   margin-top: 20px;

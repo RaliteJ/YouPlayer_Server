@@ -20,6 +20,9 @@ type engineFixture struct {
 	refs                   images
 	fail                   string
 	volumes                string
+	recreate               bool
+	backendID              string
+	unitLoaded             bool
 }
 
 func (f *engineFixture) run(p string, a, env []string) (string, error) {
@@ -40,6 +43,12 @@ func (f *engineFixture) run(p string, a, env []string) (string, error) {
 	if a[0] == "volume" {
 		return f.volumes, nil
 	}
+	if p == "systemctl" && len(a) > 1 && a[1] == "show" {
+		if f.unitLoaded {
+			return "LoadState=loaded\nWorkingDirectory=/synthetic\n", nil
+		}
+		return "LoadState=not-found\n", nil
+	}
 	if a[0] == "ps" {
 		if f.active {
 			return "backend-id\nfrontend-id", nil
@@ -47,12 +56,17 @@ func (f *engineFixture) run(p string, a, env []string) (string, error) {
 		return "", nil
 	}
 	if a[0] == "image" {
-		return `[{"Os":"linux","Architecture":"` + runtime.GOARCH + `"}]`, nil
+		_, id, _ := strings.Cut(a[len(a)-1], ":")
+		return `[{"Id":"sha256:` + id + `","Os":"linux","Architecture":"` + runtime.GOARCH + `"}]`, nil
 	}
 	if a[0] == "inspect" {
 		values := []container{}
 		for _, s := range services {
 			var c container
+			c.ID = s + "-id"
+			if s == "backend" && f.backendID != "" {
+				c.ID = f.backendID
+			}
 			c.Config.Image = f.refs[s]
 			if f.wrong {
 				c.Config.Image = "unexpected"
@@ -71,6 +85,9 @@ func (f *engineFixture) run(p string, a, env []string) (string, error) {
 	if strings.Contains(line, " up ") {
 		f.active = true
 		f.stopped = false
+		if f.recreate && strings.Contains(line, "--force-recreate") {
+			f.backendID = "new-backend-id"
+		}
 	}
 	for _, arg := range a {
 		if arg == "down" || arg == "rm" || arg == "build" || arg == "--volumes" {
@@ -127,6 +144,22 @@ func TestDeployment(t *testing.T) {
 			}
 		})
 	}
+}
+func TestConfigureRejectsUnchangedBackend(t *testing.T) {
+	root := t.TempDir()
+	must(t, prepareEnvironment(root, "synthetic", "synthetic-password"))
+	d, err := newDeployment(root, configuration{"podman", project, "linux/" + runtime.GOARCH})
+	must(t, err)
+	f := &engineFixture{active: true, refs: sample("v1.0.0", 1).Platforms["linux/amd64"]}
+	d.run = f.run
+	if code(d.configure(f.refs)) != "deployment-changed" {
+		t.Fatal("unchanged backend was accepted as configured")
+	}
+	if !strings.Contains(strings.Join(f.calls, "\n"), "up -d --no-build --force-recreate") {
+		t.Fatal("configuration did not recreate the dependency chain", f.calls)
+	}
+	f.recreate = true
+	must(t, d.configure(f.refs))
 }
 func TestEnvironmentAndLogs(t *testing.T) {
 	root := t.TempDir()
@@ -204,7 +237,7 @@ func TestInstall(t *testing.T) {
 	must(t, install(root, home, "podman", exe, false, strings.NewReader("synthetic\x00synthetic-password"), f.run))
 	unit, err := os.ReadFile(filepath.Join(home, ".config/systemd/user/youplayer-updates.service"))
 	must(t, err)
-	if !strings.Contains(string(unit), " service\n") || strings.Contains(string(unit), "node") {
+	if !strings.Contains(string(unit), `ExecStart="`+exe+`" service`+"\n") {
 		t.Fatal(string(unit))
 	}
 	calls := strings.Join(f.calls, "\n")

@@ -17,9 +17,43 @@ case "$(uname -m)" in
 esac
 installer_host="$installer_dir/bin/youplayer-host-linux-$installer_arch"
 [[ -x "$installer_host" ]] || { echo 'Archive incomplète : utiliser youplayer-install.tar.gz depuis une release, pas le clone Git.' >&2; exit 1; }
-installer_engine=${1:-podman}
+case "${1:-}" in
+  stop|uninstall) exec "$installer_host" "$@" ;;
+esac
+case "${1:-podman}" in
+  check)
+    [[ $# -le 2 ]] || { echo 'Usage : ./youplayer check [podman|docker]' >&2; exit 1; }
+    installer_engine=${2:-podman}
+    installer_check_only=1
+    ;;
+  podman|docker)
+    [[ $# -le 1 ]] || { echo 'Usage : ./youplayer [podman|docker|check|stop|uninstall] (purge complète : ./youplayer uninstall --purge)' >&2; exit 1; }
+    installer_engine=${1:-podman}
+    installer_check_only=0
+    ;;
+  *)
+    echo 'Usage : ./youplayer [podman|docker|check|stop|uninstall] (purge complète : ./youplayer uninstall --purge)' >&2
+    exit 1
+    ;;
+esac
+for installer_tool in systemctl loginctl "$installer_engine"; do
+  command -v "$installer_tool" >/dev/null 2>&1 || {
+    printf 'Prérequis manquant : %s est introuvable dans PATH.\n' "$installer_tool" >&2
+    exit 1
+  }
+done
+if [[ "$installer_engine" == podman ]]; then
+  command -v podman-compose >/dev/null 2>&1 || {
+    echo 'Prérequis manquant : podman-compose est introuvable dans PATH.' >&2
+    exit 1
+  }
+fi
 debug_step 'Vérification des prérequis'
 "$installer_host" check "$installer_engine"
+if [[ "$installer_check_only" == 1 ]]; then
+  echo 'Prérequis de la release vérifiés ; aucune installation lancée.'
+  exit 0
+fi
 
 if [[ -e "$installer_dir/.env" ]]; then
   debug_step 'Démarrage avec la configuration existante'
@@ -27,7 +61,7 @@ if [[ -e "$installer_dir/.env" ]]; then
 fi
 
 debug_step 'Saisie du compte administrateur'
-[[ -t 0 ]] || { echo 'Lancer ./install.sh dans un terminal interactif.' >&2; exit 1; }
+[[ -t 0 ]] || { echo 'Lancer ./youplayer dans un terminal interactif.' >&2; exit 1; }
 read -r -p 'Pseudo du compte administrateur : ' installer_pseudo
 read -r -s -p 'Mot de passe admin (12 caractères minimum, sans apostrophe ni antislash) : ' installer_password
 printf '\n'

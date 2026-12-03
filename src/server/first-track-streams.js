@@ -231,6 +231,7 @@ export function createFirstTrackStreamManager({
 				const child = spawnProcess(ytDlpCommand, [
 					"--ignore-config",
 					"--format", "bestaudio/best",
+					"--downloader", "m3u8:ffmpeg",
 					"--no-playlist",
 					"--no-cookies",
 					"--no-cache-dir",

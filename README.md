@@ -130,10 +130,10 @@ sha256sum -c SHA256SUMS
 mkdir youplayer
 tar -xzf youplayer-install.tar.gz -C youplayer
 cd youplayer
-./install.sh podman
+./youplayer podman
 ```
 
-Avec Docker, remplacez la dernière commande par `./install.sh docker`.
+Avec Docker, remplacez la dernière commande par `./youplayer docker`.
 
 L'installateur demande le compte administrateur, génère les secrets, télécharge
 les images puis démarre les services. N'utilisez pas `sudo` et n'installez pas
@@ -157,9 +157,27 @@ Le certificat initial est autosigné : votre navigateur peut afficher un
 avertissement. Configurez un domaine et un certificat valide avant d'exposer le
 serveur sur Internet.
 
-Les intégrations YouTube et Spotify sont facultatives et se configurent dans
-`.env`. Ne partagez jamais ce fichier, les journaux, les sauvegardes ou les données
-des utilisateurs.
+Les intégrations YouTube, Spotify et SoundCloud sont facultatives et se configurent
+dans `.env`. Pour activer la recherche SoundCloud sans identifiants API :
+
+```dotenv
+YOUPLAYER_SOUNDCLOUD_WEB_SEARCH_ENABLED=true
+YOUPLAYER_SOUNDCLOUD_DOWNLOAD_ENABLED=true
+```
+
+Pour utiliser l'API officielle SoundCloud à la place de la recherche web, renseignez
+les identifiants de votre application SoundCloud et activez l'intégration :
+
+```dotenv
+YOUPLAYER_SOUNDCLOUD_ENABLED=true
+YOUPLAYER_SOUNDCLOUD_CLIENT_ID=votre_client_id
+YOUPLAYER_SOUNDCLOUD_CLIENT_SECRET=votre_client_secret
+YOUPLAYER_SOUNDCLOUD_DOWNLOAD_ENABLED=true
+```
+
+`YOUPLAYER_SOUNDCLOUD_DOWNLOAD_ENABLED=true` autorise la lecture des pistes
+SoundCloud dans la file d'attente. Ne partagez jamais `.env`, les journaux, les
+sauvegardes ou les données des utilisateurs.
 
 L’extension Spotify Bridge est accessible dans **Paramètres → Compte Spotify personnel** :
 Firefox propose un lien vers Mozilla Add-ons ; Chrome propose un ZIP à glisser
@@ -187,7 +205,7 @@ au répertoire `src` utilisé par npm.
 
 Pour une installation issue d'une release :
 
-1. ouvrez **Admin → Intégrations → Version du serveur** ;
+1. ouvrez **Admin → Mises à jour → Version du serveur** ;
 2. cliquez sur **Vérifier les nouvelles releases** ;
 3. vérifiez la version proposée, puis cliquez sur **Installer la version**.
 
@@ -197,7 +215,7 @@ jour ou une récupération.
 
 ## Développement
 
-Un clone Git sert au développement ; `install.sh` fonctionne uniquement depuis
+Un clone Git sert au développement ; `youplayer` fonctionne uniquement depuis
 l'archive d'une release officielle.
 
 ```bash

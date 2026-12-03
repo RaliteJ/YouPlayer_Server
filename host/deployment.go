@@ -15,8 +15,6 @@ import (
 	"time"
 )
 
-const project = "youplayer-server"
-
 type configuration struct {
 	Engine   string `json:"engine"`
 	Project  string `json:"project"`
@@ -71,6 +69,9 @@ func runCommand(root, program string, args, env []string) (string, error) {
 	timeout := 30 * time.Second
 	if program == "podman-compose" || program == "docker" && len(args) > 0 && args[0] == "compose" {
 		timeout = 5 * time.Minute
+	} else if program == "systemctl" && len(args) > 2 && (args[1] == "stop" || args[1] == "disable" && args[2] == "--now") {
+		// Let systemd wait for an in-flight update to finish within TimeoutStopSec.
+		timeout = 16 * time.Minute
 	} else if len(args) > 0 && (args[0] == "pull" || args[0] == "load") {
 		timeout = 10 * time.Minute
 	}
@@ -126,6 +127,12 @@ func runCommand(root, program string, args, env []string) (string, error) {
 func (d *deployment) engine(args ...string) (string, error) {
 	return d.run(d.config.Engine, args, os.Environ())
 }
+func (d *deployment) projectLabel() string {
+	if d.config.Engine == "podman" {
+		return "io.podman.compose.project"
+	}
+	return "com.docker.compose.project"
+}
 func (d *deployment) compose(args ...string) error {
 	env, err := composeEnvironment(d.root, os.Environ())
 	if err != nil {
@@ -168,15 +175,26 @@ func (d *deployment) checkTools() error {
 	_, err = d.run("podman-compose", []string{"--version"}, os.Environ())
 	return err
 }
-func (d *deployment) assertFresh() error {
+// projectContainers signale la présence de conteneurs du projet, quel que soit
+// le label de composition utilisé (Docker ou Podman).
+func projectContainers(d *deployment) (bool, error) {
 	for _, label := range []string{"com.docker.compose.project", "io.podman.compose.project"} {
 		value, err := d.engine("ps", "-a", "-q", "--filter", "label="+label+"="+project)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if strings.TrimSpace(value) != "" {
-			return failure("deployment-changed")
+			return true, nil
 		}
+	}
+	return false, nil
+}
+
+func (d *deployment) assertFresh() error {
+	if present, err := projectContainers(d); err != nil {
+		return err
+	} else if present {
+		return failure("deployment-changed")
 	}
 	value, err := d.engine("volume", "ls", "--format", "{{.Name}}")
 	if err != nil {
@@ -190,12 +208,30 @@ func (d *deployment) assertFresh() error {
 	return nil
 }
 
+// volumeExists vérifie un nom exact de volume dans le moteur, sans préfixe ni
+// motif : une réinstallation exige le volume des données conservé.
+func (d *deployment) volumeExists(name string) (bool, error) {
+	value, err := d.engine("volume", "ls", "--format", "{{.Name}}")
+	if err != nil {
+		return false, err
+	}
+	for _, candidate := range strings.Fields(value) {
+		if candidate == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 type container struct {
+	ID     string `json:"Id"`
+	Pod    string
 	Config struct {
 		Image  string
 		Labels map[string]string
 	}
 	State struct {
+		Running     bool
 		Status      string
 		Health      struct{ Status string }
 		Healthcheck struct{ Status string }
@@ -203,11 +239,7 @@ type container struct {
 }
 
 func (d *deployment) inspect() (map[string]container, error) {
-	label := "com.docker.compose.project"
-	if d.config.Engine == "podman" {
-		label = "io.podman.compose.project"
-	}
-	value, err := d.engine("ps", "-a", "-q", "--filter", "label="+label+"="+project)
+	value, err := d.engine("ps", "-a", "-q", "--filter", "label="+d.projectLabel()+"="+project)
 	if err != nil {
 		return nil, err
 	}
@@ -313,16 +345,8 @@ func (d *deployment) resume(refs images) error {
 }
 func (d *deployment) pull(refs images) error {
 	for _, s := range services {
-		if _, err := d.engine("pull", refs[s]); err != nil {
+		if err := d.pullImage(refs[s]); err != nil {
 			return err
-		}
-		v, err := d.engine("image", "inspect", refs[s])
-		if err != nil {
-			return err
-		}
-		var values []struct{ Os, Architecture string }
-		if json.Unmarshal([]byte(v), &values) != nil || len(values) != 1 || values[0].Os+"/"+values[0].Architecture != d.config.Platform {
-			return failure("platform-mismatch")
 		}
 	}
 	return nil
@@ -351,5 +375,19 @@ func (d *deployment) configure(refs images) error {
 	if err := d.selectImages(refs); err != nil {
 		return err
 	}
-	return d.compose("up", "-d", "--no-build", "--no-deps", "--force-recreate", "backend")
+	before, err := d.inspect()
+	if err != nil {
+		return err
+	}
+	if err := d.compose("up", "-d", "--no-build", "--force-recreate"); err != nil {
+		return err
+	}
+	after, err := d.inspect()
+	if err != nil {
+		return err
+	}
+	if after["backend"].ID == before["backend"].ID {
+		return failure("deployment-changed")
+	}
+	return nil
 }

@@ -236,7 +236,13 @@ test('admin installs a checked release explicitly and sees rollback on mobile an
           return void request.respond({ status: 202, contentType: 'application/json', body: JSON.stringify({ requestId: 'config-request' }) });
         }
         return void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({
-          keys: { YOUPLAYER_LOG_LEVEL: true, YOUPLAYER_SESSION_SECRET: true },
+          keys: { YOUPLAYER_LOG_LEVEL: true, YOUPLAYER_SESSION_SECRET: true,
+            YOUPLAYER_YOUTUBE_API_KEY: true, YOUPLAYER_REDIS_URL: true,
+            YOUPLAYER_SPOTIFY_CLIENT_ID: true, YOUPLAYER_SPOTIFY_CLIENT_SECRET: true, YOUPLAYER_SPOTIFY_REDIRECT_URI: false,
+            YOUPLAYER_SOUNDCLOUD_ENABLED: false, YOUPLAYER_SOUNDCLOUD_WEB_SEARCH_ENABLED: true,
+            YOUPLAYER_SOUNDCLOUD_DOWNLOAD_ENABLED: false, YOUPLAYER_SOUNDCLOUD_CLIENT_ID: true, YOUPLAYER_SOUNDCLOUD_CLIENT_SECRET: false,
+            YOUPLAYER_UNKNOWN_SYNTHETIC_KEY: true, FIRST_TRACK_SPECIAL_STREAM: true,
+            FIRST_TRACK_SPECIAL_STREAM_NEXT: false },
           phase: configValues ? 'configured' : 'idle', requestId: configValues ? 'config-request' : null
         }) });
       }
@@ -261,12 +267,87 @@ test('admin installs a checked release explicitly and sees rollback on mobile an
     }, pseudo);
     await page.reload({ waitUntil: 'networkidle0' });
     await page.waitForFunction(() => document.getElementById('admin-release-local').textContent.includes('v1.0.0'));
-    await page.waitForSelector('#admin-config-fields input[name="YOUPLAYER_LOG_LEVEL"]');
+    await page.click('#admin-tab-config');
+    await page.waitForSelector('#admin-config-fields select[name="YOUPLAYER_LOG_LEVEL"]');
+    // Aides repliables : une par ligne, fermée à l'ouverture, avec texte ;
+    // seule l'inconnue reçoit le fallback explicite.
+    const helps = await page.$$eval('#admin-config-fields .admin-config-row', rows => rows.map(row => ({
+      name: row.querySelector('[data-config-name]')?.dataset.configName,
+      count: row.querySelectorAll('details.admin-config-help').length,
+      open: row.querySelector('details.admin-config-help')?.open,
+      text: row.querySelector('details.admin-config-help p')?.textContent || ''
+    })));
+    assert.ok(helps.length > 0, 'each config row is rendered');
+    assert.ok(helps.every(h => h.count === 1), 'exactly one help per row');
+    assert.ok(helps.every(h => !h.open), 'helps stay collapsed until opened');
+    assert.ok(helps.every(h => h.text.length > 0), 'each field has a help text');
+    assert.deepEqual(helps.filter(h => h.text.includes('non répertoriée')).map(h => h.name),
+      ['YOUPLAYER_UNKNOWN_SYNTHETIC_KEY'], 'only the unknown key gets the fallback text');
+    // Ouverture clavier dans le groupe Spotify : aucun effet brouillon.
+    await page.focus('#admin-config-fields fieldset[data-service="spotify"] details.admin-config-help summary');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.$eval('#admin-config-fields fieldset[data-service="spotify"] details.admin-config-help', el => el.open), true,
+      'keyboard opens the help');
+    assert.equal(await page.$eval('#admin-config-form button[type="submit"]', el => el.disabled), true,
+      'opening a help does not dirty the form');
+    // Regroupement par service : 1 clé YouTube, 3 Spotify, 5 SoundCloud,
+    // Redis côté serveur, clé inconnue dans « Autres variables ». Les noms
+    // sont triés côté test : l'ordre intra-groupe est le tri du client.
+    const groups = await page.$$eval('#admin-config-fields fieldset', elements => elements.map(group => ({
+      title: group.querySelector('legend')?.textContent || '',
+      service: group.dataset.service || null,
+      keys: Array.from(group.querySelectorAll('[data-config-name]')).map(el => el.dataset.configName).sort()
+    })));
+    assert.deepEqual(groups.map(group => group.title), ['Serveur et lecture', 'YouTube', 'Spotify', 'SoundCloud', 'Autres variables'],
+      'groups keep a stable order with the three service sections before the fallback');
+    assert.deepEqual(groups.map(group => [group.title, group.service, group.keys]), [
+      ['Serveur et lecture', null, ['FIRST_TRACK_SPECIAL_STREAM', 'FIRST_TRACK_SPECIAL_STREAM_NEXT', 'YOUPLAYER_LOG_LEVEL', 'YOUPLAYER_REDIS_URL', 'YOUPLAYER_SESSION_SECRET']],
+      ['YouTube', 'youtube', ['YOUPLAYER_YOUTUBE_API_KEY']],
+      ['Spotify', 'spotify', ['YOUPLAYER_SPOTIFY_CLIENT_ID', 'YOUPLAYER_SPOTIFY_CLIENT_SECRET', 'YOUPLAYER_SPOTIFY_REDIRECT_URI']],
+      ['SoundCloud', 'soundcloud', ['YOUPLAYER_SOUNDCLOUD_DOWNLOAD_ENABLED', 'YOUPLAYER_SOUNDCLOUD_ENABLED', 'YOUPLAYER_SOUNDCLOUD_WEB_SEARCH_ENABLED', 'YOUPLAYER_SOUNDCLOUD_CLIENT_ID', 'YOUPLAYER_SOUNDCLOUD_CLIENT_SECRET'].sort()],
+      ['Autres variables', null, ['YOUPLAYER_UNKNOWN_SYNTHETIC_KEY']]
+    ]);
+    const allConfigNames = groups.flatMap(group => group.keys);
+    assert.equal(new Set(allConfigNames).size, allConfigNames.length, 'each config key is rendered once, no duplicates');
+    // Accents calculés : rouge YouTube, vert Spotify, orange SoundCloud.
+    assert.deepEqual(await page.$$eval('#admin-config-fields fieldset[data-service]', elements =>
+      Object.fromEntries(elements.map(group => [group.dataset.service, getComputedStyle(group).borderLeftColor]))), {
+      youtube: 'rgb(255, 78, 69)', spotify: 'rgb(30, 215, 96)', soundcloud: 'rgb(255, 138, 67)'
+    });
+    // Les diagnostics restent uniques et vivent désormais sous le formulaire
+    // de Configuration, plus dans le pane Mises à jour.
+    assert.deepEqual(await page.evaluate(() => ({
+      inConfig: ['admin-youtube-status', 'admin-spotify-status', 'admin-spotify-oauth-status', 'admin-integrations-last-check', 'admin-integrations-check']
+        .map(id => document.querySelectorAll(`#admin-pane-config #${CSS.escape(id)}`).length),
+      leftInIntegrations: document.querySelectorAll('#admin-pane-integrations .integration-row, #admin-pane-integrations #admin-integrations-check').length
+    })), { inConfig: [1, 1, 1, 1, 1], leftInIntegrations: 0 });
     assert.equal(await page.$eval('#admin-config-fields input[name="YOUPLAYER_SESSION_SECRET"]', el => el.value), '');
-    await page.type('#admin-config-fields input[name="YOUPLAYER_LOG_LEVEL"]', 'debug');
+    assert.equal(await page.$eval('#admin-config-form button[type="submit"]', el => el.disabled), true,
+      'the submit button stays inactive until an explicit edit');
+    await page.select('#admin-config-fields select[name="YOUPLAYER_LOG_LEVEL"]', 'debug');
+    await page.select('#admin-config-fields select[name="YOUPLAYER_SOUNDCLOUD_DOWNLOAD_ENABLED"]', 'false');
+    await page.click('#admin-config-fields input[name="clear:YOUPLAYER_SOUNDCLOUD_WEB_SEARCH_ENABLED"]');
     await page.click('#admin-config-form button[type="submit"]');
     await page.waitForFunction(() => document.getElementById('admin-config-status').textContent.includes('appliquée'));
-    assert.deepEqual(configValues, { YOUPLAYER_LOG_LEVEL: 'debug' });
+    assert.deepEqual(configValues, { YOUPLAYER_LOG_LEVEL: 'debug', YOUPLAYER_SOUNDCLOUD_DOWNLOAD_ENABLED: 'false', YOUPLAYER_SOUNDCLOUD_WEB_SEARCH_ENABLED: null });
+    assert.equal(await page.$eval('#admin-config-form button[type="submit"]', el => el.disabled), true,
+      'the submit button returns to inactive after the values are cleared');
+    assert.equal(await page.$eval('#admin-config-fields input[name="YOUPLAYER_SESSION_SECRET"]', el => el.value), '');
+    assert.equal(await page.$eval('#admin-config-fields input[name="YOUPLAYER_SESSION_SECRET"]', el => el.type), 'password');
+    // Après le POST : le clic rouvre réellement une aide, l'aide Spotify
+    // nomme le Bridge local, et la boucle viewport déroule aide ouverte.
+    assert.ok(helps.some(h => h.name === 'YOUPLAYER_SPOTIFY_CLIENT_ID' && h.text.includes('Bridge local')), 'Spotify help names the local bridge');
+    await page.click('#admin-config-fields details.admin-config-help summary');
+    assert.equal(await page.$eval('#admin-config-fields details.admin-config-help', el => el.open), true,
+      'click reopens a help before the viewport loop');
+    // La boucle viewport vérifie réellement l'onglet Configuration.
+    for (const width of [320, 390, 768, 1280]) {
+      await page.setViewport({ width, height: 900 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `config fits ${width}`);
+    }
+    // Retour Mises à jour (premier onglet, libellé renommé, ID inchangé) :
+    // les releases restent utilisables.
+    await page.click('#admin-tab-integrations');
     assert.deepEqual(actions, []);
     assert.equal(await page.$eval('#admin-release-install', el => el.disabled), true);
     await page.click('#admin-release-check');
@@ -377,6 +458,10 @@ test('an automatically skipped broken audio file appears on the admin unplayable
             if (!response.ok) throw new Error('Fixture login failed');
         }, pseudo);
         await page.reload({ waitUntil: 'load' });
+        await page.waitForFunction(async expected => {
+            const { App } = await import(document.querySelector('script[type="module"]').src);
+            return App.currentUser?.pseudo === expected && !App.restoringPlayback;
+        }, {}, pseudo);
         return page;
     };
     try {
@@ -1515,6 +1600,11 @@ test('admin account forms create a user and reset its password without exposing 
             assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `release fits at ${width}`);
         }
 		assert.equal(integrationChecks, 0, 'Opening Admin must not start a live probe');
+		// Le bloc de diagnostics vit désormais dans l'onglet Configuration :
+		// l'ouvrir avant le clic, et l'ouverture ne lance aucune sonde.
+		await page.click('#admin-tab-config');
+		await page.waitForFunction(() => !document.getElementById('admin-pane-config').hidden);
+		assert.equal(integrationChecks, 0, 'Opening Configuration must not start a live probe');
 		await page.click('#admin-integrations-check');
 		await page.waitForFunction(() => document.getElementById('admin-integrations-check').disabled);
 		await page.waitForFunction(() => document.getElementById('admin-youtube-status').textContent === 'Quota dépassé');
