@@ -619,16 +619,55 @@ test('legacy direct download and Spotify add routes are closed', async () => {
 	assert.equal(spotify.status, 410);
 });
 
-test('POST /send_search_youtube reports missing API key without calling YouTube', async () => {
+test('POST /send_search_youtube without an API key serves the public guest session without real network', async t => {
+	const guestConfig = { INNERTUBE_API_KEY: 'public-web-key',
+		INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: '2.20261201.00.00',
+			visitorData: 'CgtzaW50aGV0aWMh' } } };
+	const resultsPage = '<html><head><script>ytcfg.set(\'EMERGENCY_BASE_URL\', "/");</script>'
+		+ `<script>ytcfg.set(${JSON.stringify(guestConfig)});</script></head>`
+		+ '<body><script>var ytInitialData = {"contents":{}};</script></body></html>';
+	const guestVideo = { videoRenderer: {
+		videoId: 'abcdefghijk',
+		title: { runs: [{ text: 'One More Time' }] },
+		ownerText: { runs: [{ text: 'Daft Punk' }] },
+		thumbnail: { thumbnails: [{ url: 'https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg', width: 320 }] }
+	} };
+	const guestResult = { contents: { twoColumnSearchResultsRenderer: { primaryContents: {
+		sectionListRenderer: { contents: [{ itemSectionRenderer: { contents: [guestVideo] } }] }
+	} } } };
+	const guestPayloads = [];
+	const fetchMock = t.mock.method(globalThis, 'fetch', async (url, init) => {
+		const href = typeof url === 'string' ? url : url.href;
+		if (href.startsWith('https://www.youtube.com/results')) {
+			return new Response(resultsPage, { status: 200, headers: { 'content-type': 'text/html' } });
+		}
+		if (href.startsWith('https://www.youtube.com/youtubei/v1/search')) {
+			assert.equal(init.method, 'POST');
+			guestPayloads.push(JSON.parse(init.body));
+			return Response.json(guestResult, { status: 200, headers: { 'content-type': 'application/json' } });
+		}
+		throw new Error('unexpected external call: ' + href);
+	});
 	const client = createClient();
 	await login(client);
 	const response = await client.request('/send_search_youtube', {
 		method: 'POST',
-		body: {
-			arg: 'test'
-		}
+		body: { arg: 'test' }
 	});
 
-	assert.equal(response.status, 503);
-	assert.deepEqual(response.body, { error: 'Cle API YouTube non configuree' });
+	assert.equal(response.status, 200);
+	assert.equal(response.body.items.length, 1);
+	assert.equal(response.body.items[0].id.kind, 'youtube#video');
+	assert.equal(response.body.items[0].id.videoId, 'abcdefghijk');
+	assert.equal(response.body.items[0].snippet.channelTitle, 'Daft Punk');
+	// Session visiteur en cache : la seconde recherche ne retélécharge pas la page publique.
+	const second = await client.request('/send_search_youtube', { method: 'POST', body: { arg: 'test' } });
+	assert.equal(second.status, 200);
+	assert.equal(fetchMock.mock.calls.filter(call =>
+		String(call.arguments[0]).startsWith('https://www.youtube.com/results')).length, 1);
+	assert.equal(guestPayloads.length, 2);
+	for (const payload of guestPayloads) {
+		assert.equal(payload.context.client.clientName, 'WEB');
+		assert.ok(payload.context.client.visitorData);
+	}
 });

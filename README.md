@@ -158,7 +158,11 @@ avertissement. Configurez un domaine et un certificat valide avant d'exposer le
 serveur sur Internet.
 
 Les intégrations YouTube, Spotify et SoundCloud sont facultatives et se configurent
-dans `.env`. Pour activer la recherche SoundCloud sans identifiants API :
+dans `.env`. La recherche YouTube fonctionne sans clé API : sans
+`YOUPLAYER_YOUTUBE_API_KEY`, le serveur utilise la session publique « visiteur »
+du client web YouTube (contexte public relevé sur une page de résultats, en
+mémoire). L'import de playlists et le diagnostic admin continuent d'exiger la
+clé API officielle. Pour activer la recherche SoundCloud sans identifiants API :
 
 ```dotenv
 YOUPLAYER_SOUNDCLOUD_WEB_SEARCH_ENABLED=true

@@ -1,5 +1,6 @@
 import { logger } from './logger.js';
 import { RequestValidationError, requireYoutubeApiKey } from './validation.js';
+import { createYoutubeGuestSearch } from './youtube-guest-search.js';
 
 const YOUTUBE_SEARCH_FILTERS = new Set(["all", "video", "playlist", "channel"]);
 
@@ -7,9 +8,12 @@ export function registerYoutubeRoutes(app, {
 	requireAuth, sendJsonError, youtubeApiKey: API_KEY,
 	fetchImpl = (...args) => fetch(...args)
 }) {
+	// Sans clé officielle : session visiteur web publique (contexte Innertube
+	// relevé sur une page publique, mis en cache en mémoire). Ressource
+	// interne : aucune route publique supplémentaire.
+	const guestSearch = createYoutubeGuestSearch({ fetchImpl });
 	app.post("/send_search_youtube", requireAuth, async (req, res) => {
 		try {
-			const apiKey = requireYoutubeApiKey(API_KEY);
 			const query = String(req.body?.arg || "").trim();
 			if (!query) {
 				return res.status(400).json({ error: "Recherche YouTube vide" });
@@ -22,6 +26,12 @@ export function registerYoutubeRoutes(app, {
 			}
 
 			logger.debug("Recherche Youtube:", query);
+			if (!API_KEY) {
+				// Recherche publique sans clé : sans filtre explicite, "all".
+				const items = await guestSearch(query, filter || "all");
+				return res.status(200).send({ items });
+			}
+			const apiKey = requireYoutubeApiKey(API_KEY);
 			const baseUrl = "https://www.googleapis.com/youtube/v3/search";
 			const searchUrl = (type, maxResults) => {
 				const url = new URL(baseUrl);

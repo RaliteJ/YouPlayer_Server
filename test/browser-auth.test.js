@@ -2384,6 +2384,10 @@ test('large Liked playlists render without waiting for likes, scroll in batches 
             else request.abort();
         });
         await page.goto(baseUrl, { waitUntil: 'networkidle0' });
+        // Le responsive anime la sidebar mobile (padding/max-height/margin) :
+        // figer ses transitions pour que la mesure de scroll pagination reste
+        // stable pendant les changements de viewport du test.
+        await page.addStyleTag({ content: '*, *::before, *::after { transition: none !important; }' });
         await page.evaluate(async () => {
             const { App } = await import(document.querySelector('script[type="module"]').src);
             window.fixtureApp = App;

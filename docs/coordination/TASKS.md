@@ -57,6 +57,10 @@ Seul `integration_engineer` consolide ce fichier. Une attribution ne lance pas u
 
 2 décembre 2026 — Server `YP-CONFIG-FIELD-HELP`, `pm_server`, base `bc0cdb5` : sous chaque champ d’Admin → Configuration, aide repliable fermée par défaut ; 28 descriptions spécifiques et un message générique pour les clés inconnues. L’ouverture n’active pas l’enregistrement ; `/admin/config` inchangé. Deux scénarios Chromium ciblés (clic, clavier, 320 à 1280 px) et 35 tests Node réussis. Aucun déploiement.
 
+3 décembre 2026 — Server `YP-YOUTUBE-GUEST-SEARCH`, `pm_server`, base `bce7cad` (`feat/youtube/use_youtube_without_api`) : `/send_search_youtube` utilise le contexte visiteur du client web YouTube si aucune clé Data API n’est configurée ; contrat des résultats et chemin avec clé conservés. Tests ciblés routes HTTP, autorisations et découverte : 85 réussis. Essai direct de la route avec YouTube : 4 filtres HTTP 200 après un seul chargement de la page publique. Import et diagnostic de la clé inchangés ; aucun déploiement.
+
+3 décembre 2026 — Server `YP-LIKED-SCROLL-CI`, `pm_server`, base `5bb8fe8` : les transitions CSS déclenchées par le changement de largeur modifiaient la hauteur de la zone de défilement pendant le test des grandes playlists « J’aime ». Transitions désactivées dans ce scénario uniquement ; la tolérance de 1 px est conservée. Trace Chrome 158 : hauteur de la zone, position de défilement et position de la première ligne stables aux deux largeurs. `CI=true npm test` : 618 réussis, 8 ignorés, aucun échec. Aucune publication.
+
 Pour chaque tâche active, consigner seulement : date, responsable actif, fichiers réservés, résultat, commandes et résultats utiles, validations restantes et prochaine action. Relever branche et HEAD avec les modifications locales à la reprise. Pas de logs sensibles.
 
 ## Preuves de mise en place
