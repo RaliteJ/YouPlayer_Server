@@ -350,6 +350,16 @@
             <button id="admin-integrations-check" type="button" class="btn-small">Vérifier les connexions</button>
             <p class="muted">Les contrôles sont lancés uniquement avec ce bouton et utilisent un peu de quota YouTube. OAuth vérifie les identifiants de l’application, pas une connexion personnelle.</p>
           </section>
+          <section class="admin-panel" aria-labelledby="admin-config-title">
+            <h2 id="admin-config-title">Configuration locale</h2>
+            <p class="muted">Les valeurs restent sur le serveur. Saisissez uniquement celles à remplacer ; les champs vides restent inchangés. Le redémarrage interrompt brièvement la lecture et un changement du secret de session déconnecte les utilisateurs.</p>
+            <p class="muted">Le pseudo et le mot de passe admin dans ce fichier servent à créer le premier compte. Pour modifier un compte existant, utilisez l’onglet Comptes.</p>
+            <form id="admin-config-form">
+              <div id="admin-config-fields"></div>
+              <button type="submit" class="btn-primary">Enregistrer et appliquer</button>
+            </form>
+            <p id="admin-config-status" role="status" aria-live="polite"></p>
+          </section>
         </div>
         <div id="admin-pane-accounts" class="admin-layout admin-tab-panel" role="tabpanel" aria-labelledby="admin-tab-accounts" tabindex="0" hidden>
           <form id="admin-create-user" class="admin-panel">
