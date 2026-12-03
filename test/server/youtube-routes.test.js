@@ -38,11 +38,171 @@ function harness({ apiKey = 'synthetic-key', fetchImpl } = {}) {
 	};
 }
 
-test('YouTube search refuses a missing key and an empty query without network access', async () => {
+test('YouTube search without a key serves the guest fallback and still refuses an empty query', async () => {
+	// Sans clé et sans fetch exploitable : échec générique borné, pas de 503.
 	const unavailable = await harness({ apiKey: '' })('Synthetic');
-	assert.equal(unavailable.statusCode, 503);
+	assert.equal(unavailable.statusCode, 502);
 	const empty = await harness()('   ');
 	assert.equal(empty.statusCode, 400);
+});
+
+// Session visiteur publique : page de résultats fixe (ytcfg.set + ytInitialData),
+// avec les occurrences réalistes qui précèdent la configuration valide.
+function resultsPageHtml({ withFilters = true } = {}) {
+	const config = { INNERTUBE_API_KEY: 'public-web-key',
+		INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: '2.20261201.00.00',
+			visitorData: 'CgtzaW50aGV0aWMh' } } };
+	const filters = [
+		{ searchFilterRenderer: { label: 'Videos', navigationEndpoint: { searchEndpoint: { params: 'EgIQAQ%3D%3D' } } } },
+		{ searchFilterRenderer: { label: { simpleText: 'Playlists' }, navigationEndpoint: { searchEndpoint: { params: 'EgIQAw%3D%3D' } } } },
+		{ searchFilterRenderer: { label: 'Channels', navigationEndpoint: { searchEndpoint: { params: 'EgIQAg%3D%3D' } } } }
+	];
+	const initialData = { contents: { twoColumnSearchResultsRenderer: { primaryContents: { sectionListRenderer: {
+		contents: withFilters ? [{ itemSectionRenderer: { contents: filters } }] : []
+	} } } } };
+	return '<html><head><script>ytcfg.set(\'EMERGENCY_BASE_URL\', "/");</script>'
+		+ '<script>ytcfg.set({"unrelated":true});</script>'
+		+ `<script>ytcfg.set(${JSON.stringify(config)});</script></head>`
+		+ `<body><script>window.ytInitialData = ${JSON.stringify(initialData)};</script></body></html>`;
+}
+
+function guestFixture({ page = resultsPageHtml(), responses = {} } = {}) {
+	const pageFetches = [], posts = [];
+	const fetchImpl = async (url, init) => {
+		const href = typeof url === 'string' ? url : url.href;
+		if (href.startsWith('https://www.youtube.com/results')) {
+			assert.equal(init?.redirect, 'error', 'GET must not follow redirects');
+			assert.equal(init?.credentials, 'omit', 'GET must omit credentials');
+			pageFetches.push(href);
+			return new Response(page, { status: 200, headers: { 'content-type': 'text/html' } });
+		}
+		if (href.startsWith('https://www.youtube.com/youtubei/v1/search')) {
+			assert.equal(init?.method, 'POST');
+			assert.equal(init?.redirect, 'error', 'POST must not follow redirects');
+			assert.equal(init?.credentials, 'omit', 'POST must omit credentials');
+			const payload = JSON.parse(init.body);
+			posts.push(payload);
+			const body = payload.params === undefined ? responses.all : responses[payload.params];
+			if (body === undefined) throw new Error('unexpected innertube params: ' + payload.params);
+			return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+		}
+		throw new Error('unexpected external call: ' + href);
+	};
+	return { request: harness({ apiKey: '', fetchImpl }), pageFetches, posts };
+}
+
+function innertubePage(renderers) {
+	return { contents: { twoColumnSearchResultsRenderer: { primaryContents: { sectionListRenderer: {
+		contents: [{ itemSectionRenderer: { contents: renderers } }]
+	} } } } };
+}
+
+test('without a key the guest session bootstraps once and answers the four filters in rank order', async () => {
+	const videoRenderer = { videoId: 'abcdefghijk', title: { runs: [{ text: 'Daft Punk - One More Time' }] },
+		ownerText: { runs: [{ text: 'Daft Punk' }] },
+		thumbnail: { thumbnails: [
+			{ url: 'http://insecure.example/x.jpg', width: 120 },
+			{ url: 'https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg', width: 320 },
+			{ url: 'https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg', width: 640 }
+		] } };
+	const playlistRenderer = { lockupViewModel: { contentType: 'LOCKUP_CONTENT_TYPE_PLAYLIST', contentId: 'PLsynthetic01',
+		metadata: { lockupMetadataViewModel: {
+			title: { content: 'Playlist synthétique' },
+			metadata: { contentMetadataViewModel: { metadataRows: [{ metadataParts: [{ text: { content: 'Une chaîne' } }] }] } }
+		} },
+		contentImage: { collectionThumbnailViewModel: { primaryThumbnail: { thumbnailViewModel: { image: {
+			sources: [{ url: 'https://i.ytimg.com/vi/abcdefghijk/hq720.jpg', width: 720, height: 404 }]
+		} } } } } } };
+	const channelRenderer = { channelId: 'UC' + 'a'.repeat(22), title: { simpleText: 'Daft Punk' },
+		thumbnail: { thumbnails: [{ url: 'https://yt3.ggpht.com/avatar.jpg', width: 88 }] } };
+	// Les renderers vidéo et chaîne sont nus dans les fixtures : les wrappers
+	// portent le nom du renderer. playlistRenderer est déjà enveloppée.
+	const video = { videoRenderer }, playlist = playlistRenderer,
+		channel = { channelRenderer };
+	const { request, pageFetches, posts } = guestFixture({ responses: {
+		all: innertubePage([video, playlist, channel, { shelfRenderer: { ignored: true } }]),
+		'EgIQAQ%3D%3D': innertubePage([video]),
+		'EgIQAw%3D%3D': innertubePage([playlist]),
+		'EgIQAg%3D%3D': innertubePage([channel])
+	} });
+	const all = await request('Daft Punk');
+	assert.equal(all.statusCode, 200);
+	// Rang respecté, type non supporté ignoré, format existant conservé.
+	assert.deepEqual(all.body.items.map(item => item.id.kind),
+		['youtube#video', 'youtube#playlist', 'youtube#channel']);
+	const playlistItem = all.body.items.find(item => item.id.kind === 'youtube#playlist');
+	// La source unique 720 px sert de default, medium et high : la valeur
+	// default est vérifiée exactement.
+	assert.deepEqual(playlistItem.snippet.thumbnails.default,
+		{ url: 'https://i.ytimg.com/vi/abcdefghijk/hq720.jpg', width: 720, height: 404 });
+	assert.equal(playlistItem.snippet.thumbnails.medium.url, 'https://i.ytimg.com/vi/abcdefghijk/hq720.jpg');
+	assert.equal(playlistItem.snippet.thumbnails.high.url, 'https://i.ytimg.com/vi/abcdefghijk/hq720.jpg');
+	assert.equal(playlistItem.id.playlistId, 'PLsynthetic01');
+	assert.equal(playlistItem.snippet.title, 'Playlist synthétique');
+	assert.equal(playlistItem.snippet.channelTitle, 'Une chaîne');
+	const videoItem = all.body.items.find(item => item.id.kind === 'youtube#video');
+	// Miniature HTTP non YouTube ignorée ; HTTPS hôte YouTube conservé.
+	assert.equal(videoItem.snippet.thumbnails.default.url, 'https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg');
+	assert.equal(videoItem.snippet.thumbnails.medium.url, 'https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg');
+	assert.equal(videoItem.snippet.thumbnails.high.url, 'https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg');
+	assert.equal(videoItem.snippet.channelTitle, 'Daft Punk');
+	const channelItem = all.body.items.find(item => item.id.kind === 'youtube#channel');
+	assert.equal(channelItem.id.channelId, 'UC' + 'a'.repeat(22));
+	// Filtres ciblés : params publics relevés, filtre absent = all.
+	for (const [type, params] of [['video', 'EgIQAQ%3D%3D'], ['playlist', 'EgIQAw%3D%3D'], ['channel', 'EgIQAg%3D%3D']]) {
+		const res = await request('Daft Punk', type);
+		assert.equal(res.statusCode, 200, type);
+		assert.equal(res.body.items.length, 1, type);
+	}
+	assert.equal(pageFetches.length, 1, 'the guest session bootstraps once and stays cached');
+	assert.deepEqual(posts.map(payload => payload.params),
+		[undefined, 'EgIQAQ%3D%3D', 'EgIQAw%3D%3D', 'EgIQAg%3D%3D']);
+	for (const payload of posts) {
+		assert.equal(payload.context.client.clientName, 'WEB');
+		assert.equal(payload.context.client.visitorData, 'CgtzaW50aGV0aWMh');
+		assert.equal(payload.query, 'Daft Punk');
+	}
+});
+
+test('the guest search fails with a generic 502 on unusable pages, missing filters or failed responses', async () => {
+	const unusablePage = await harness({ apiKey: '', fetchImpl: async () =>
+		new Response('<html><body>no innertube config</body></html>', { status: 200 }) })('Synthetic');
+	assert.equal(unusablePage.statusCode, 502);
+	const failedPost = await harness({ apiKey: '', fetchImpl: async (url, init) =>
+		init?.method === 'POST' ? new Response('forbidden', { status: 403 })
+			: new Response(resultsPageHtml(), { status: 200 }) })('Synthetic');
+	assert.equal(failedPost.statusCode, 502);
+	// Filtre ciblé absent de la session publique : 502, pas de succès vide.
+	const missingFilter = await harness({ apiKey: '', fetchImpl: async (url, init) =>
+		init?.method === 'POST' ? new Response(JSON.stringify({ contents: {} }), { status: 200 })
+			: new Response(resultsPageHtml({ withFilters: false }), { status: 200 }) })('Synthetic', 'video');
+	assert.equal(missingFilter.statusCode, 502, 'malformed response payload is a failure');
+	const empty = await harness({ apiKey: '', fetchImpl: async (url, init) =>
+		init?.method === 'POST' ? new Response(JSON.stringify(innertubePage([])), { status: 200 })
+			: new Response(resultsPageHtml(), { status: 200 }) })('Synthetic');
+	assert.equal(empty.statusCode, 200);
+	assert.deepEqual(empty.body.items, []);
+});
+
+test('concurrent guest searches share a single bootstrap acquisition', async () => {
+	const pageFetches = [];
+	let releasePage;
+	const request = harness({ apiKey: '', fetchImpl: async (url, init) => {
+		const href = typeof url === 'string' ? url : url.href;
+		if (href.startsWith('https://www.youtube.com/results')) {
+			pageFetches.push(href);
+			await new Promise(resolve => { releasePage = resolve; });
+			return new Response(resultsPageHtml(), { status: 200 });
+		}
+		return new Response(JSON.stringify(innertubePage([])), { status: 200 });
+	} });
+	const first = request('One');
+	const second = request('Two');
+	releasePage();
+	const [resA, resB] = await Promise.all([first, second]);
+	assert.equal(resA.statusCode, 200);
+	assert.equal(resB.statusCode, 200);
+	assert.equal(pageFetches.length, 1, 'duplicated bootstrap requests are deduplicated');
 });
 
 test('YouTube search encodes a trimmed query and places playlists before videos', async () => {
