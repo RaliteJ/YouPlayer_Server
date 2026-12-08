@@ -112,7 +112,7 @@ podman
 podman-compose
 ```
 
-### Install
+### Install
 
 YouPlayer fonctionne sur Linux AMD64 ou ARM64 avec :
 
@@ -243,6 +243,17 @@ npm --prefix src test
 - [Mises à jour et récupération](UPDATES.md)
 - [Exploitation, sauvegarde et restauration](PRODUCTION.md)
 - [Directives de coordination](docs/coordination/DIRECTIVES.md)
+
+### Récupérer un rapport de `pm_server`
+
+Depuis la racine `YouPlayer/`, les rapports du worker `pm_server` se lisent avec :
+
+```bash
+python3 .coordination/workers.py report pm_server ID_DU_MESSAGE
+```
+
+L'identifiant est celui renvoyé par `send`. Si le tour du worker est en cours
+ou en attente, attendre une minute entre deux appels avant de relancer.
 
 ## Licence
 
