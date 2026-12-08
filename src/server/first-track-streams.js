@@ -1,5 +1,7 @@
 import { randomUUID } from "crypto";
 import { spawn } from "child_process";
+import { YOUTUBE_CHANNEL_MATCH_FILTER } from "./media-utils.js";
+import { canonicalSoundCloudTrackUrl } from "./soundcloud-download.js";
 
 export const FIRST_TRACK_STREAM_STATES = Object.freeze({
 	STARTING: "starting",
@@ -24,6 +26,8 @@ function normalizePrincipal(principal = {}) {
 
 export function createFirstTrackStreamManager({
 	resolveSource,
+	resolveSoundCloudFallback,
+	youtubePremiumProbe,
 	onPremiumDetected,
 	logger,
 	spawnProcess = spawn,
@@ -209,6 +213,40 @@ export function createFirstTrackStreamManager({
 			error.statusCode = 502;
 			throw error;
 		}
+		const canUsePremiumFallback = !record.track?.__sourceOverride
+			&& (record.track.type === "spotify" || record.track.type === "youtube");
+		let sawPremium = false;
+		let triedSoundCloud = false;
+		const soundCloudUrls = new Set();
+		async function loadSoundCloudUrls() {
+			triedSoundCloud = true;
+			try {
+				const urls = await resolveSoundCloudFallback(record.track);
+				if (Array.isArray(urls)) {
+					for (const url of urls.slice(0, 2)) {
+						try {
+							soundCloudUrls.add(canonicalSoundCloudTrackUrl(url));
+						} catch {
+							// Only public SoundCloud track permalinks reach yt-dlp.
+						}
+					}
+				}
+			} catch {
+				// An unavailable resolver is equivalent to an empty result.
+			}
+		}
+		if (canUsePremiumFallback && typeof resolveSoundCloudFallback === "function"
+			&& youtubePremiumProbe && streams.has(streamId) && !response.destroyed) {
+			if (youtubePremiumProbe.hasPositive(source)) {
+				sawPremium = true;
+				await loadSoundCloudUrls();
+			} else {
+				// A cold probe can warm the shared cache, but only evidence already
+				// cached can change this stream's initial source.
+				void youtubePremiumProbe.probe(source);
+			}
+		}
+		if (response.destroyed) stopStream(streamId, "client_disconnected");
 		if (!streams.has(streamId)) {
 			const error = new Error("Flux annulé");
 			error.statusCode = 410;
@@ -223,14 +261,14 @@ export function createFirstTrackStreamManager({
 		const nodeBinary = process.execPath || "node";
 		let ytDlp;
 		let ffmpeg;
-		function spawnDownloader(fast) {
-			// SoundCloud joue en flux direct: aucun drapeau d'extraction YouTube,
-			// aucune brique distante, aucune tentative de remplacement, et le
-			// premier essai est l'essai unique. YouTube garde son pipeline complet.
-			if (record.track?.type === "soundcloud") {
+		let startedWithSoundCloud = false;
+		function spawnDownloader(fast, soundCloudFallbackUrl = null) {
+			if (isSoundCloudTrack || soundCloudFallbackUrl) {
 				const child = spawnProcess(ytDlpCommand, [
 					"--ignore-config",
-					"--format", "bestaudio/best",
+					"--format", soundCloudFallbackUrl
+						? "bestaudio[format_id!*=preview]/best[format_id!*=preview]"
+						: "bestaudio/best",
 					"--downloader", "m3u8:ffmpeg",
 					"--no-playlist",
 					"--no-cookies",
@@ -238,7 +276,7 @@ export function createFirstTrackStreamManager({
 					"--no-progress",
 					"--output", "-",
 					"--",
-					source
+					soundCloudFallbackUrl || source
 				], commonOptions);
 				record.children.push(child);
 				return child;
@@ -252,6 +290,7 @@ export function createFirstTrackStreamManager({
 				"--no-cookies",
 				"--no-cache-dir",
 				"--no-progress",
+				"--break-match-filters", YOUTUBE_CHANNEL_MATCH_FILTER,
 				"--output", "-",
 				"--",
 				source
@@ -259,8 +298,21 @@ export function createFirstTrackStreamManager({
 			record.children.push(child);
 			return child;
 		}
+		function spawnNextSoundCloud() {
+			for (const url of soundCloudUrls) {
+				soundCloudUrls.delete(url);
+				try {
+					return spawnDownloader(false, url);
+				} catch {
+					// Try the next ordered candidate.
+				}
+			}
+			return null;
+		}
 		try {
-			ytDlp = spawnDownloader(record.track?.type === "soundcloud" ? false : true);
+			ytDlp = spawnNextSoundCloud();
+			startedWithSoundCloud = Boolean(ytDlp);
+			if (!ytDlp) ytDlp = spawnDownloader(!isSoundCloudTrack);
 			ffmpeg = spawnProcess(ffmpegCommand, [
 				"-hide_banner",
 				"-loglevel", "error",
@@ -295,57 +347,121 @@ export function createFirstTrackStreamManager({
 			});
 		};
 
-		// Premium detection: the first (fast) yt-dlp client's stderr is
-		// captured and checked for the Music Premium refusal. The evidence
-		// survives the YouTube retry, so a normal-client failure of any
-		// kind still triggers the audit — as long as NO audio was ever
-		// produced and the track is Spotify (never a manual source override).
 		const premiumPattern = /(?:premium\s+members?\s+only|members?-only\s+content|requires\s+a\s+premium\s+subscription|music\s+premium\s+members?)/i;
-		let sawPremium = false;
 		let anyData = false;
-		let premiumAudited = false;
 
-		function connectDownloader(child, fast) {
-			let stderrText = '';
-			child.stdout.once("data", () => { anyData = true; });
-			child.on("error", (error) => {
-				if (child === ytDlp) fail("yt-dlp", error);
-			});
-			child.stdin?.on?.("error", () => {});
-			if (child.stderr) {
-				child.stderr.on("data", chunk => {
-					if (stderrText.length < 8192) stderrText += chunk;
-				});
+		function isActive() {
+			return streams.has(streamId) && !response.destroyed;
+		}
+
+		function audioStarted() {
+			// Never feed a second source into an FFmpeg input that already received bytes.
+			return anyData || record.state === FIRST_TRACK_STREAM_STATES.PLAYING;
+		}
+
+		function failDownload(error) {
+			if (!isActive()) return;
+			if (canUsePremiumFallback && sawPremium && !audioStarted()
+				&& record.track.type === "spotify" && typeof onPremiumDetected === "function") {
+				try {
+					Promise.resolve(onPremiumDetected(record.owner, record.track)).catch(() => {});
+				} catch { /* l'audit est best-effort */ }
 			}
-			child.on("close", (code, signal) => {
-				if (!streams.has(streamId) || child !== ytDlp) return;
-				if (code === 0) {
-					ffmpeg.stdin.end();
-				} else if (fast && !anyData) {
-					// Preserve the Music Premium evidence from the fast
-					// client before spawning the normal retry.
-					if (premiumPattern.test(stderrText)) sawPremium = true;
+			fail("yt-dlp", error);
+		}
+
+		function tryNextSoundCloud(error) {
+			if (!isActive()) return;
+			if (!audioStarted()) {
+				ytDlp = spawnNextSoundCloud();
+				if (ytDlp) {
+					connectDownloader(ytDlp, false, true);
+					return;
+				}
+				if (startedWithSoundCloud) {
+					startedWithSoundCloud = false;
+					try {
+						ytDlp = spawnDownloader(true);
+					} catch {
+						failDownload(error);
+						return;
+					}
+					connectDownloader(ytDlp, true);
+					return;
+				}
+			}
+			failDownload(error);
+		}
+
+		async function resolveAndTrySoundCloud(error) {
+			await loadSoundCloudUrls();
+			tryNextSoundCloud(error);
+		}
+
+		function finishYouTubeAttempts(error) {
+			if (canUsePremiumFallback && sawPremium && !audioStarted() && !triedSoundCloud
+				&& typeof resolveSoundCloudFallback === "function") {
+				void resolveAndTrySoundCloud(error);
+			} else {
+				failDownload(error);
+			}
+		}
+
+		function connectDownloader(child, fast, soundCloudFallback = false) {
+			let stderrText = '';
+			function onFailure(error, retryFastClient) {
+				if (!isActive() || child !== ytDlp) return;
+				ytDlp = null;
+				child.stdout.unpipe(ffmpeg.stdin);
+				if (soundCloudFallback) {
+					tryNextSoundCloud(error);
+				} else if (fast && !audioStarted() && sawPremium
+						&& canUsePremiumFallback
+						&& !triedSoundCloud
+						&& record.track.type === "youtube"
+						&& typeof resolveSoundCloudFallback === "function") {
+					// Refus Premium avant tout octet sur une piste YouTube
+					// explicite : pas de nouvelle extraction de la même URL,
+					// secours SoundCloud ordonné (même FFmpeg).
+					finishYouTubeAttempts(error);
+				} else if (fast && (retryFastClient || sawPremium) && !audioStarted()) {
 					try {
 						ytDlp = spawnDownloader(false);
-						connectDownloader(ytDlp, false);
-					} catch (error) { fail("yt-dlp", error); }
-				} else {
-					// Audit a Music Premium refusal before the stream fails:
-					// only if the first client showed premium, no audio was
-					// ever produced, the track is Spotify and not a manual
-					// source override. Fire-and-forget, never blocks the skip.
-					if (sawPremium && !anyData && !premiumAudited
-						&& !record.track?.__sourceOverride
-						&& record.track?.type === 'spotify'
-						&& typeof onPremiumDetected === 'function') {
-						premiumAudited = true;
-						try { onPremiumDetected(record.owner, record.track); }
-						catch { /* audit is best-effort, never blocks the skip */ }
+					} catch (spawnError) {
+						finishYouTubeAttempts(spawnError);
+						return;
 					}
-					fail("yt-dlp", new Error(`sortie ${code ?? signal ?? "inconnue"}`));
+					connectDownloader(ytDlp, false);
+				} else if (!fast && !isSoundCloudTrack) {
+					finishYouTubeAttempts(error);
+				} else {
+					failDownload(error);
+				}
+			}
+			child.stdout.once("data", () => {
+				if (child === ytDlp) anyData = true;
+			});
+			child.on("error", error => onFailure(error, false));
+			child.stdin?.on?.("error", () => {});
+			if (canUsePremiumFallback && !soundCloudFallback && !sawPremium) {
+				child.stderr?.on("data", chunk => {
+					if (child !== ytDlp || sawPremium) return;
+					const text = stderrText + chunk;
+					sawPremium = premiumPattern.test(text);
+					stderrText = text.slice(-8192);
+				});
+			} else {
+				child.stderr?.resume?.();
+			}
+			child.on("close", (code, signal) => {
+				if (!isActive() || child !== ytDlp) return;
+				if (code === 0 && (!soundCloudFallback || audioStarted())) {
+					ffmpeg.stdin.end();
+				} else {
+					onFailure(new Error(code === 0 ? "flux vide" : `sortie ${code ?? signal ?? "inconnue"}`), true);
 				}
 			});
-			// Keep FFmpeg waiting if the first client fails without producing audio.
+			// Keep FFmpeg waiting while a source can still be replaced.
 			child.stdout.pipe(ffmpeg.stdin, { end: false });
 		}
 		ffmpeg.on("error", (error) => fail("ffmpeg", error));
@@ -373,7 +489,7 @@ export function createFirstTrackStreamManager({
 		response.once("close", () => {
 			if (!response.writableFinished) stopStream(streamId, "client_disconnected");
 		});
-		connectDownloader(ytDlp, !isSoundCloudTrack);
+		connectDownloader(ytDlp, !isSoundCloudTrack && !startedWithSoundCloud, startedWithSoundCloud);
 		ffmpeg.stdout.pipe(response);
 		return record;
 	}

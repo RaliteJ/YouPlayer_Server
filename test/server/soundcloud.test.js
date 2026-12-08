@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import { existsSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { registerSoundCloudRoutes, soundCloudTrackCover, resolveSoundCloudTrackForSpotify } from '../../src/server/soundcloud.js';
+import { registerSoundCloudRoutes, soundCloudTrackCover, resolveSoundCloudTrackForSpotify, resolveSoundCloudTracksForSpotify } from '../../src/server/soundcloud.js';
 import { canonicalSoundCloudTrackUrl, downloadSoundCloudTrack } from '../../src/server/soundcloud-download.js';
 
 function baseConfig(overrides = {}) {
@@ -870,6 +870,177 @@ test('resolveSoundCloudTrackForSpotify matches only reliable identities, both mo
 	assert.equal(await resolveSoundCloudTrackForSpotify(
 		{ type: 'spotify', title: '', artist: '' }, { soundcloudWebSearchEnabled: true }
 	), null, 'a missing identity returns null');
+});
+
+test('a repost credited in the label matches when the uploader differs (Jul Feat PLK – Postiché)', async () => {
+	const repost = await resolveSoundCloudTrackForSpotify(
+		{ type: 'spotify', title: 'Postiché', artist: 'Jul, PLK', duration_ms: 276000 },
+		{
+			soundcloudWebSearchEnabled: true,
+			fetchImpl: async () => new Response(
+				'<html><body><noscript><a href="/search/sounds">Tous</a>'
+				+ '<li><h2><a href="/rahyan-ghouma/jul-feat-plk-postiche">Jul Feat PLK – Postiché</a></h2></li>'
+				+ '</noscript></body></html>',
+				{ headers: { 'content-type': 'text/html; charset=utf-8' } }),
+		},
+	);
+	assert.equal(repost, 'https://soundcloud.com/rahyan-ghouma/jul-feat-plk-postiche');
+});
+
+test('an uploader match keeps priority over a credited repost', async () => {
+	const winner = await resolveSoundCloudTrackForSpotify(
+		{ type: 'spotify', title: 'Postiché', artist: 'Jul, PLK', duration_ms: 276000 },
+		{
+			soundcloudWebEnabled: true,
+			soundcloudWebSearchEnabled: true,
+			fetchImpl: async () => new Response(
+				'<html><body><noscript><a href="/search/sounds">Tous</a>'
+				+ '<li><h2><a href="/rahyan-ghouma/jul-feat-plk-postiche">Jul Feat PLK – Postiché</a></h2></li>'
+				+ '<li><h2><a href="/jul/postiche">Postiché</a></h2></li>'
+				+ '</noscript></body></html>',
+				{ headers: { 'content-type': 'text/html; charset=utf-8' } }),
+		},
+	);
+	assert.equal(winner, 'https://soundcloud.com/jul/postiche');
+});
+
+test('a remix repost or a mismatched credit stays refused', async () => {
+	for (const label of ['Jul Feat PLK – Postiché (remix)', 'Postiché – Jul feat. PLK (Joufflu Remix)', 'Autre – Postiché']) {
+		const refused = await resolveSoundCloudTrackForSpotify(
+			{ type: 'spotify', title: 'Postiché', artist: 'Jul, PLK', duration_ms: 276000 },
+			{
+				soundcloudWebSearchEnabled: true,
+				fetchImpl: async () => new Response(
+					`<html><body><noscript><a href="/search/sounds">Tous</a><li><h2><a href="/rahyan-ghouma/jul-feat-plk-postiche">${label}</a></h2></li></noscript></body></html>`,
+					{ headers: { 'content-type': 'text/html; charset=utf-8' } }),
+			},
+		);
+		assert.equal(refused, null, label);
+	}
+});
+
+test('ordered sources: the artist profile confirmed via oEmbed comes first, then the distinct repost', async () => {
+	const song = { type: 'spotify', title: 'Postiché', artist: 'Jul, PLK', duration_ms: 276000 };
+	const fetchImpl = async (request) => {
+		const target = new URL(request.href || String(request));
+		if (target.pathname === '/search/sounds') {
+			return new Response(
+				'<html><body><noscript><a href="/search/sounds">Tous</a>'
+				+ '<li><h2><a href="/jul-sc/jul-postiche-feat-plk">Jul Feat PLK – Postiché</a></h2></li>'
+				+ '<li><h2><a href="/rahyan-ghouma/jul-feat-plk-postiche">Jul Feat PLK – Postiché</a></h2></li>'
+				+ '</noscript></body></html>',
+				{ headers: { 'content-type': 'text/html; charset=utf-8' } });
+		}
+		if (target.pathname === '/oembed') {
+			const trackUrl = target.searchParams.get('url') || '';
+			if (trackUrl.startsWith('https://soundcloud.com/jul-sc/')) {
+				return Response.json({ author_name: 'Jul', author_url: 'https://soundcloud.com/jul-sc' });
+			}
+			if (trackUrl.startsWith('https://soundcloud.com/rahyan-ghouma/')) {
+				return Response.json({ author_name: 'Rahyan Ghouma', author_url: 'https://soundcloud.com/rahyan-ghouma' });
+			}
+			return new Response('gone', { status: 404 });
+		}
+		return new Response('synthetic upstream detail', { status: 500 });
+	};
+	const ordered = await resolveSoundCloudTracksForSpotify(song, { soundcloudWebSearchEnabled: true, fetchImpl });
+	assert.deepEqual(ordered, [
+		'https://soundcloud.com/jul-sc/jul-postiche-feat-plk',
+		'https://soundcloud.com/rahyan-ghouma/jul-feat-plk-postiche',
+	]);
+	assert.equal(await resolveSoundCloudTrackForSpotify(song, { soundcloudWebSearchEnabled: true, fetchImpl }), ordered[0]);
+});
+
+test('youtube entry with raw metadata composes the query and orders artist source then repost', async () => {
+	const song = { type: 'youtube', title: 'Postiché (feat. PLK)', artist: 'Jul - Topic', duration_ms: 276000 };
+	let searchQuery = null;
+	const fetchImpl = async (request) => {
+		const target = new URL(request.href || String(request));
+		if (target.pathname === '/search/sounds') {
+			searchQuery = target.searchParams.get('q');
+			return new Response(
+				'<html><body><noscript><a href="/search/sounds">Tous</a>'
+				+ '<li><h2><a href="/jul-sc/jul-postiche-feat-plk">Jul Feat PLK – Postiché</a></h2></li>'
+				+ '<li><h2><a href="/rahyan-ghouma/jul-feat-plk-postiche">Jul Feat PLK – Postiché</a></h2></li>'
+				+ '</noscript></body></html>',
+				{ headers: { 'content-type': 'text/html; charset=utf-8' } });
+		}
+		if (target.pathname === '/oembed') {
+			const trackUrl = target.searchParams.get('url') || '';
+			if (trackUrl.startsWith('https://soundcloud.com/jul-sc/')) {
+				return Response.json({ author_name: 'Jul', author_url: 'https://soundcloud.com/jul-sc' });
+			}
+			if (trackUrl.startsWith('https://soundcloud.com/rahyan-ghouma/')) {
+				return Response.json({ author_name: 'Rahyan Ghouma', author_url: 'https://soundcloud.com/rahyan-ghouma' });
+			}
+			return new Response('gone', { status: 404 });
+		}
+		return new Response('synthetic upstream detail', { status: 500 });
+	};
+	const ordered = await resolveSoundCloudTracksForSpotify(song, { soundcloudWebSearchEnabled: true, fetchImpl });
+	assert.equal(searchQuery, 'jul Postiché');
+	assert.deepEqual(ordered, [
+		'https://soundcloud.com/jul-sc/jul-postiche-feat-plk',
+		'https://soundcloud.com/rahyan-ghouma/jul-feat-plk-postiche',
+	]);
+});
+
+test('a creditless repost with an exact normalized title is retained (live case La Maquina)', async () => {
+	const ordered = await resolveSoundCloudTracksForSpotify(
+		{ type: 'spotify', title: 'La Maquina', artist: 'Jul', duration_ms: 200000 },
+		{
+			soundcloudWebSearchEnabled: true,
+			fetchImpl: async () => new Response(
+				'<html><body><noscript><a href="/search/sounds">Tous</a>'
+				+ '<li><h2><a href="/dfyanis34280-ytb/la-maquina">La Maquina</a></h2></li>'
+				+ '</noscript></body></html>',
+				{ headers: { 'content-type': 'text/html; charset=utf-8' } }),
+		},
+	);
+	assert.deepEqual(ordered, ['https://soundcloud.com/dfyanis34280-ytb/la-maquina']);
+});
+
+test('a creditless exact-title repost ranks after a credited one', async () => {
+	const ordered = await resolveSoundCloudTracksForSpotify(
+		{ type: 'spotify', title: 'Postiché', artist: 'Jul', duration_ms: 276000 },
+		{
+			soundcloudWebSearchEnabled: true,
+			fetchImpl: async () => new Response(
+				'<html><body><noscript><a href="/search/sounds">Tous</a>'
+				+ '<li><h2><a href="/dfyanis34280-ytb/postiche">Postiché</a></h2></li>'
+				+ '<li><h2><a href="/rahyan-ghouma/jul-postiche">Jul – Postiché</a></h2></li>'
+				+ '</noscript></body></html>',
+				{ headers: { 'content-type': 'text/html; charset=utf-8' } }),
+		},
+	);
+	assert.deepEqual(ordered, [
+		'https://soundcloud.com/rahyan-ghouma/jul-postiche',
+		'https://soundcloud.com/dfyanis34280-ytb/postiche',
+	]);
+});
+
+test('Spotify Miné sur Paname: requête normalisée et republication retenue', async () => {
+	let searchQuery = null;
+	const fetchImpl = async (request) => {
+		const target = new URL(request.href || String(request));
+		if (target.pathname === '/search/sounds') {
+			searchQuery = target.searchParams.get('q');
+			return new Response(
+				'<html><body><noscript><a href="/search/sounds">Tous</a>'
+				+ (searchQuery === 'jul Miné sur Paname'
+				? '<li><h2><a href="/dfyanis34280-ytb/mine-sur-paname">Miné sur Paname</a></h2></li>'
+				: '')
+				+ '</noscript></body></html>',
+				{ headers: { 'content-type': 'text/html; charset=utf-8' } });
+		}
+		return new Response('gone', { status: 404 });
+	};
+	const ordered = await resolveSoundCloudTracksForSpotify(
+		{ type: 'spotify', title: 'Miné sur Paname', artist: 'Jul, Tiakola', duration_ms: 226893 },
+		{ soundcloudWebSearchEnabled: true, fetchImpl },
+	);
+	assert.equal(searchQuery, 'jul Miné sur Paname');
+	assert.deepEqual(ordered, ['https://soundcloud.com/dfyanis34280-ytb/mine-sur-paname']);
 });
 
 // --- SoundCloud original-file download helper (yt-dlp, mocked exec) ---

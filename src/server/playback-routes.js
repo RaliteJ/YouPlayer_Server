@@ -33,11 +33,23 @@ import {
 export function registerPlaybackRoutes(app, {
 	config, store, firstTrackStreams, playlistAccess, requireAuth, recordAction, sendJsonError,
 	recordPremiumAudit = () => {},
+	probeYoutubePremium,
 	downloadSoundCloud = downloadSoundCloudTrack
 }) {
 	const MUSIQ_DIR = config.musiqDir;
 	const LOCAL_SONG_DIR = config.localSongDir;
 	const AUTH_ENABLED = config.authEnabled;
+
+	// Public SoundCloud fallback for exhausted YouTube downloads: gated here
+	// by the explicit download flag, and by the search configuration inside
+	// the resolver itself (official credentials or web search).
+	const soundcloudFallback = {
+		downloadEnabled: config.soundcloudDownloadEnabled === true,
+		enabled: config.soundcloudEnabled === true,
+		clientId: config.soundcloudClientId || '',
+		clientSecret: config.soundcloudClientSecret || '',
+		webSearchEnabled: config.soundcloudWebSearchEnabled === true
+	};
 
 	app.post('/playback/unplayable', requireAuth, createRateLimit({ windowMs: 60_000, max: 60 }), async (req, res) => {
 		try {
@@ -180,7 +192,7 @@ export function registerPlaybackRoutes(app, {
 				const onPremium = premiumTrack?.type === 'spotify'
 					? (scTrack) => recordPremiumAudit(premiumOwnerId, scTrack)
 					: null;
-				return chargement_video(trackForPlayback(req, id) ?? song, trackCacheId(req, id), req.sessionID, onPremium);
+				return chargement_video(trackForPlayback(req, id) ?? song, trackCacheId(req, id), req.sessionID, onPremium, soundcloudFallback, probeYoutubePremium);
 			});
 	}
 
@@ -968,7 +980,7 @@ export function registerPlaybackRoutes(app, {
 				const onPremium = premiumTrack?.type === 'spotify'
 					? (scTrack) => recordPremiumAudit(premiumOwnerId, scTrack)
 					: null;
-				return chargement_video(trackForPlayback(req, trackId) ?? song, trackCacheId(req, trackId), req.sessionID, onPremium);
+				return chargement_video(trackForPlayback(req, trackId) ?? song, trackCacheId(req, trackId), req.sessionID, onPremium, soundcloudFallback, probeYoutubePremium);
 			});
 	}
 

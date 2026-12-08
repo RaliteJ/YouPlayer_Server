@@ -40,6 +40,25 @@ export function decodeHtmlEntities(value = "") {
 		.replace(/&gt;/g, ">");
 }
 
+// Chaîne YouTube exclue des correspondances automatiques (publications
+// muettes) : motif partagé par le résolveur, les routes de recherche et
+// yt-dlp. Le nom est comparé après décodage d'entités et insensiblement à
+// la casse ; le titre du morceau n'est jamais filtré et aucun identifiant
+// n'est inventé ici.
+export const EXCLUDED_YOUTUBE_CHANNEL_PATTERN = String.raw`^\s*exclu[\s._-]*tv\s*$`;
+
+const EXCLUDED_YOUTUBE_CHANNEL = new RegExp(EXCLUDED_YOUTUBE_CHANNEL_PATTERN, "i");
+
+export function isExcludedYoutubeChannel(name = "") {
+	return EXCLUDED_YOUTUBE_CHANNEL.test(decodeHtmlEntities(String(name || "")));
+}
+
+// Filtre yt-dlp : la vidéo est rejetée par le CLI (échec 101) quand la
+// chaîne ou le téléverseur désigne la chaîne exclue, pour que les liens
+// directs comme les recherches tombent dans le secours sans sonde
+// supplémentaire. Jamais interpolé dans la branche SoundCloud.
+export const YOUTUBE_CHANNEL_MATCH_FILTER = `channel !~=? '(?i)${EXCLUDED_YOUTUBE_CHANNEL_PATTERN}' & uploader !~=? '(?i)${EXCLUDED_YOUTUBE_CHANNEL_PATTERN}'`;
+
 export function clampSpotifyLimit(value, fallback = 24, max = 50) {
 	const parsed = Number(value);
 	if (!Number.isInteger(parsed) || parsed <= 0) {

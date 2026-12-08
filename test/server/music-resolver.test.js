@@ -95,6 +95,25 @@ test('the main performer is required when several artists are listed', () => {
 	assert.equal(selectMusicMatch(duet, [candidate()]).videoId, 'correct0001');
 });
 
+test('an exact collaboration can come from the guest artist’s YouTube channel', () => {
+	const track = { title: 'Jack Fuego', artist: 'SDM, PLK', duration_ms: 170000 };
+	const guest = { videoId: 'correct0001', title: 'Jack Fuego', author: { name: 'PLK - Topic' }, seconds: 170 };
+	const lead = { ...guest, videoId: 'correct0002', author: { name: 'SDM - Topic' } };
+	assert.equal(selectMusicMatch(track, [guest]), guest);
+	assert.equal(selectMusicMatch(track, [guest, lead]), lead);
+	assert.equal(selectMusicMatch(track, [{ ...guest, title: 'Jack Fuego (Remix)' }]), null);
+	assert.equal(selectMusicMatch(track, [{ ...guest, seconds: 300 }]), null);
+});
+
+test('a guest-only credit on a repost requires exact title, version and duration', () => {
+	const track = { title: 'Jack Fuego', artist: 'SDM, PLK', duration_ms: 178000 };
+	const repost = { videoId: 'PHxvfAAE9F0', title: 'PLK - jack fuego', author: { name: 'music .mp4' }, seconds: 178 };
+	assert.equal(selectMusicMatch(track, [repost]), repost);
+	assert.equal(selectMusicMatch(track, [{ ...repost, seconds: 184 }]), null);
+	assert.equal(selectMusicMatch(track, [{ ...repost, seconds: undefined }]), null);
+	assert.equal(selectMusicMatch(track, [{ ...repost, title: 'PLK (Remix) - Jack Fuego' }]), null);
+});
+
 test('double-slash video titles and explicit featuring keep the main artist identity', () => {
 	const track = { title: 'Titre test', artist: 'Jul, Invité', duration_ms: 180000 };
 	for (const title of ['JUL // Titre test (Clip Officiel)', 'JUL feat. Invité - Titre test']) {
@@ -102,7 +121,7 @@ test('double-slash video titles and explicit featuring keep the main artist iden
 		assert.equal(selectMusicMatch(track, [video]), video);
 		assert.equal(selectMusicMatch(track, [{ ...video, seconds: 300 }]), null);
 	}
-	assert.equal(selectMusicMatch(track, [{ videoId: 'correct0001', title: 'Invité // Titre test', seconds: 180 }]), null);
+	assert.equal(selectMusicMatch(track, [{ videoId: 'correct0001', title: 'Invité // Titre test' }]), null);
 });
 
 test('excluded catalog candidates allow another verified video without reusing the failed source', async () => {
@@ -353,6 +372,32 @@ test('a forced manual source drives both pipelines without the automatic resolve
 });
 
 const julSong = { title: 'Alors la zone', artist: 'Jul', duration_ms: 206000 };
+
+test('matching artist metadata outranks a title-only attribution at comparable quality', () => {
+	const repost = { videoId: 'other000001', title: 'Jul - Alors la zone', author: { name: 'Autre chaîne' }, seconds: 206 };
+	const artistSource = { videoId: 'correct0001', title: 'Alors la zone', author: { name: 'Jul - Topic' }, seconds: 206 };
+	assert.equal(selectMusicMatch(julSong, [repost, artistSource]), artistSource);
+	assert.equal(selectMusicMatch(julSong, [artistSource, repost]), artistSource);
+	assert.equal(selectMusicMatch(julSong, [repost, { ...artistSource, title: 'Alors la zon' }]), repost);
+	assert.equal(selectMusicMatch(julSong, [repost, { ...artistSource, seconds: 300 }]), repost);
+});
+
+test('the general YouTube fallback uses source channel metadata and keeps exclusions', async () => {
+	const searchVideos = query => searchYoutubeVideos(query, {
+		execFileImpl: async () => ({
+			stdout: JSON.stringify({ entries: [
+				{ id: 'other000001', title: 'Jul - Alors la zone', uploader: 'Autre chaîne', duration: 206 },
+				{ id: 'correct0001', title: 'Alors la zone', channel: 'Jul - Topic', uploader: 'Distributeur', duration: 206 },
+				{ id: 'excluded001', title: 'Alors la zone', channel: 'Jul - Topic', uploader: 'Exclu TV', duration: 206 },
+				{ id: 'excluded002', title: 'Alors la zone', channel: 'Exclu TV', uploader: 'Jul - Topic', duration: 206 },
+			] }),
+		}),
+	});
+	const options = { getMusicClient: async () => ({ searchSongs: async () => [] }), searchVideos };
+	assert.equal((await searchMusicTrack(julSong, options)).videoId, 'correct0001');
+	assert.equal((await searchMusicTrack(julSong, { ...options, excludeIds: ['correct0001'] })).videoId, 'other000001');
+});
+
 function youtubeMusicVideo(overrides = {}) {
 	// Simplified real shape from ytmusic-api 5.3.1 VideoParser.parseSearchResult.
 	return { type: 'VIDEO', videoId: '0jYCePaBl2A', name: 'Alors la zone', artist: { artistId: 'jul-topic', name: 'JuL' }, duration: 206, ...overrides };
