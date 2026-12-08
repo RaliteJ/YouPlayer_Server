@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { createYoutubePremiumProbe } from "../../src/server/youtube-premium/watch-probe.js";
 import {
 	createFirstTrackStreamManager,
 	FIRST_TRACK_STREAM_STATES
@@ -47,6 +48,17 @@ function createHarness(resolveSource = async () => "youtube-id", overrides = {})
 	});
 	return { manager, children };
 }
+
+function closeDownloader(child, code, stderr = "") {
+	child.stdout.end();
+	child.stderr.end(stderr);
+	child.exitCode = code;
+	child.emit("close", code, null);
+}
+
+const MUSIC_PREMIUM_ERROR = "ERROR: This video is only available to Music Premium members";
+const ARTIST_SOURCE = "https://soundcloud.com/artist/title";
+const REPOST_SOURCE = "https://soundcloud.com/other/artist-title";
 
 test("a first-track stream is owned by the authenticated user, not only by its id", () => {
 	const { manager } = createHarness();
@@ -266,11 +278,50 @@ test('a premium fast client followed by a successful YouTube retry never audits'
 	assert.equal(stream.state, FIRST_TRACK_STREAM_STATES.FINISHED);
 });
 
+test("a premium refusal on the fast YouTube client goes straight to SoundCloud without a second YouTube process", async () => {
+	const resolvedTracks = [];
+	const { manager, children } = createHarness(undefined, {
+		resolveSoundCloudFallback(track) {
+			resolvedTracks.push(track);
+			return [ARTIST_SOURCE, REPOST_SOURCE];
+		},
+		onPremiumDetected: () => assert.fail("recovered track must not be audited"),
+	});
+	const owner = { userId: "user-a", sessionId: "session-a" };
+	const track = { type: "youtube", title: "Postiché", artist: "Jul" };
+	const stream = manager.createStream({ owner, track });
+	try {
+		await manager.openStream(stream.id, owner, new PassThrough());
+		closeDownloader(children[0].child, 1, MUSIC_PREMIUM_ERROR);
+		await new Promise(resolve => setImmediate(resolve));
+
+		assert.deepEqual(resolvedTracks, [track]);
+		assert.deepEqual(children.map(({ command }) => command), ["yt-dlp", "ffmpeg", "yt-dlp"]);
+		assert.equal(children[2].args.at(-1), ARTIST_SOURCE);
+		assert.equal(children[2].args.includes("--extractor-args"), false);
+		assert.equal(children[2].args.includes("--break-match-filters"), false);
+		assert.equal(children[1].command, "ffmpeg");
+		assert.deepEqual(children[1].child.signals, [], "same FFmpeg still alive");
+		const received = [];
+		children[1].child.stdin.on("data", chunk => received.push(chunk));
+		children[2].child.stdout.write("repost audio");
+		closeDownloader(children[2].child, 0);
+		assert.equal(Buffer.concat(received).toString(), "repost audio");
+		assert.equal(children.length, 3);
+	} finally {
+		manager.stopAll("test_cleanup");
+	}
+});
+
 test('a non-premium error on both clients never triggers the premium audit', async () => {
 	let auditCalls = 0;
+	let fallbackCalls = 0;
 	const { manager, children } = createHarness(
 		async () => 'youtube-id',
-		{ onPremiumDetected: () => { auditCalls++; } }
+		{
+			onPremiumDetected: () => { auditCalls++; },
+			resolveSoundCloudFallback: () => { fallbackCalls++; },
+		}
 	);
 	const owner = { userId: 'user-a', sessionId: 'session-a' };
 	const stream = manager.createStream({ owner, track: { type: 'spotify', title: 'T', artist: 'A' } });
@@ -289,14 +340,99 @@ test('a non-premium error on both clients never triggers the premium audit', asy
 
 	await new Promise(resolve => setImmediate(resolve));
 	assert.equal(auditCalls, 0, 'no premium audit when neither client saw premium');
+	assert.equal(fallbackCalls, 0);
 	assert.equal(stream.state, FIRST_TRACK_STREAM_STATES.ERROR);
+});
+
+test('a positive watch probe starts the ordered SoundCloud sources before YouTube', async () => {
+	let resolutions = 0;
+	const { manager, children } = createHarness(async () => "abcdefghijk", {
+		youtubePremiumProbe: {
+			hasPositive: source => source === "abcdefghijk",
+			probe: () => assert.fail("a cached positive needs no new probe"),
+		},
+		resolveSoundCloudFallback() {
+			resolutions++;
+			return [ARTIST_SOURCE, REPOST_SOURCE];
+		}
+	});
+	const owner = { sessionId: "session", userId: "listener" };
+	const stream = manager.createStream({ owner, track: { type: "youtube" } });
+	await manager.openStream(stream.id, owner, new PassThrough());
+	assert.equal(children[0].args.at(-1), ARTIST_SOURCE);
+	closeDownloader(children[0].child, 1);
+	assert.equal(children[2].args.at(-1), REPOST_SOURCE);
+	closeDownloader(children[2].child, 1);
+	assert.equal(children[3].args.at(-1), "abcdefghijk");
+	closeDownloader(children[3].child, 1);
+	assert.equal(children[4].args.at(-1), "abcdefghijk");
+	closeDownloader(children[4].child, 1);
+	assert.equal(resolutions, 1);
+	assert.equal(children.filter(child => child.command === "ffmpeg").length, 1);
+	manager.stopAll();
+});
+
+test("a cold watch probe does not delay a stream or replace its source after audio starts", async () => {
+	const id = "abcdefghijk";
+	const watch = Promise.withResolvers();
+	let probes = 0;
+	let resolutions = 0;
+	const youtubePremiumProbe = createYoutubePremiumProbe({
+		fetchImpl: () => {
+			probes++;
+			return watch.promise;
+		}
+	});
+	const { manager, children } = createHarness(async () => id, {
+		youtubePremiumProbe,
+		resolveSoundCloudFallback() {
+			resolutions++;
+			return [ARTIST_SOURCE];
+		}
+	});
+	const owner = { sessionId: "session", userId: "listener" };
+	const first = manager.createStream({ owner, track: { type: "youtube" } });
+	try {
+		const open = manager.openStream(first.id, owner, new PassThrough());
+		assert.equal(await Promise.race([
+			open,
+			new Promise(resolve => setImmediate(() => resolve("probe still pending"))),
+		]), first);
+		assert.equal(children[0].args.at(-1), id);
+		assert.equal(probes, 1);
+		children[0].child.stdout.write(Buffer.from("audio"));
+		children[1].child.stdout.write(Buffer.from("encoded audio"));
+		assert.equal(first.state, FIRST_TRACK_STREAM_STATES.PLAYING);
+
+		const probeFromFile = youtubePremiumProbe.probe(id);
+		watch.resolve(new Response(
+			'<script>var ytInitialPlayerResponse = {"playabilityStatus":{"status":"UNPLAYABLE","reason":"Music Premium members only"}};</script>'
+		));
+		assert.equal(await probeFromFile, true);
+		assert.equal(probes, 1, "file and stream share the same watch request");
+		assert.equal(resolutions, 0, "late confirmation does not switch the active stream");
+		assert.equal(children.length, 2);
+
+		const next = manager.createStream({ owner, track: { type: "youtube" } });
+		await manager.openStream(next.id, owner, new PassThrough());
+		assert.equal(resolutions, 1);
+		assert.equal(children[2].args.at(-1), ARTIST_SOURCE);
+		assert.equal(probes, 1);
+	} finally {
+		manager.stopAll();
+	}
 });
 
 test('a manual source override never triggers the premium audit even on premium', async () => {
 	let auditCalls = 0;
+	let fallbackCalls = 0;
 	const { manager, children } = createHarness(
 		async () => 'youtube-id',
-		{ onPremiumDetected: () => { auditCalls++; } }
+		{
+			onPremiumDetected: () => { auditCalls++; },
+			youtubePremiumProbe: { hasPositive: () => assert.fail("manual sources must not be probed") },
+			resolveSoundCloudFallback: () => { fallbackCalls++; },
+		}
 	);
 	const owner = { userId: 'user-a', sessionId: 'session-a' };
 	const stream = manager.createStream({ owner,
@@ -316,6 +452,7 @@ test('a manual source override never triggers the premium audit even on premium'
 
 	await new Promise(resolve => setImmediate(resolve));
 	assert.equal(auditCalls, 0, 'a manual source override never enters the premium audit');
+	assert.equal(fallbackCalls, 0);
 	assert.equal(stream.state, FIRST_TRACK_STREAM_STATES.ERROR);
 });
 
@@ -339,6 +476,150 @@ test('the premium audit is skipped if audio already reached the client', async (
 	await new Promise(resolve => setImmediate(resolve));
 	assert.equal(auditCalls, 0, 'no audit after audio started');
 	assert.equal(stream.state, FIRST_TRACK_STREAM_STATES.ERROR);
+});
+
+test("YouTube Premium evidence from the default client starts the artist's SoundCloud source", async () => {
+	const resolvedTracks = [];
+	const { manager, children } = createHarness(undefined, {
+		resolveSoundCloudFallback(track) {
+			resolvedTracks.push(track);
+			return [ARTIST_SOURCE, REPOST_SOURCE];
+		},
+		onPremiumDetected: () => assert.fail("YouTube should not be audited"),
+	});
+	const owner = { userId: "user-a", sessionId: "session-a" };
+	const track = { type: "youtube", title: "Title", artist: "Artist" };
+	const stream = manager.createStream({ owner, track });
+	try {
+		await manager.openStream(stream.id, owner, new PassThrough());
+		closeDownloader(children[0].child, 1, "ERROR: Connection reset");
+		assert.equal(resolvedTracks.length, 0);
+		children[2].child.stderr.write("x".repeat(9000));
+		children[2].child.stderr.write("ERROR: This video is only available to Music Pre");
+		closeDownloader(children[2].child, 1, "mium members");
+		await new Promise(resolve => setImmediate(resolve));
+
+		assert.deepEqual(resolvedTracks, [track]);
+		assert.deepEqual(children.map(({ command }) => command), ["yt-dlp", "ffmpeg", "yt-dlp", "yt-dlp"]);
+		assert.deepEqual(children[3].args, [
+			"--ignore-config",
+			"--format", "bestaudio[format_id!*=preview]/best[format_id!*=preview]",
+			"--downloader", "m3u8:ffmpeg",
+			"--no-playlist",
+			"--no-cookies",
+			"--no-cache-dir",
+			"--no-progress",
+			"--output", "-",
+			"--",
+			ARTIST_SOURCE,
+		]);
+		const ffmpeg = children[1].child;
+		const received = [];
+		ffmpeg.stdin.on("data", chunk => received.push(chunk));
+		children[3].child.stdout.write("artist audio");
+		closeDownloader(children[3].child, 0);
+		assert.equal(Buffer.concat(received).toString(), "artist audio");
+		assert.equal(ffmpeg.stdin.writableEnded, true);
+		assert.equal(children.length, 4);
+	} finally {
+		manager.stopAll("test_cleanup");
+	}
+});
+
+test("Spotify SoundCloud fallback only tries the repost after the artist source fails", async t => {
+	for (const result of ["success", "failure", "partial audio"]) {
+		await t.test(result, async () => {
+			const auditCalls = [];
+			const { manager, children } = createHarness(undefined, {
+				resolveSoundCloudFallback: async () => [
+					ARTIST_SOURCE,
+					REPOST_SOURCE,
+					"https://soundcloud.com/extra/third",
+				],
+				onPremiumDetected: (owner, track) => auditCalls.push({ owner, track }),
+			});
+			const owner = { userId: "user-a", sessionId: "session-a" };
+			const track = { type: "spotify", title: "Title", artist: "Artist" };
+			const stream = manager.createStream({ owner, track });
+			try {
+				await manager.openStream(stream.id, owner, new PassThrough());
+				closeDownloader(children[0].child, 1, MUSIC_PREMIUM_ERROR);
+				closeDownloader(children[2].child, 1, "ERROR: Connection reset");
+				await new Promise(resolve => setImmediate(resolve));
+				const ffmpeg = children[1].child;
+				assert.equal(children[3].args.at(-1), ARTIST_SOURCE);
+				assert.deepEqual(auditCalls, []);
+				if (result === "partial audio") {
+					children[3].child.stdout.write("partial audio");
+					closeDownloader(children[3].child, 1);
+					assert.equal(children.length, 4);
+					assert.deepEqual(auditCalls, []);
+					assert.equal(stream.state, FIRST_TRACK_STREAM_STATES.ERROR);
+					return;
+				}
+				closeDownloader(children[3].child, result === "success" ? 0 : 1);
+				assert.equal(ffmpeg.stdin.writableEnded, false);
+				assert.equal(children[4].args.at(-1), REPOST_SOURCE);
+				assert.deepEqual(auditCalls, []);
+				if (result === "success") {
+					children[4].child.stdout.write("repost audio");
+					closeDownloader(children[4].child, 0);
+					assert.equal(ffmpeg.stdin.writableEnded, true);
+					ffmpeg.stdout.write("mp3");
+					ffmpeg.exitCode = 0;
+					ffmpeg.emit("close", 0);
+					assert.equal(stream.state, FIRST_TRACK_STREAM_STATES.FINISHED);
+					assert.deepEqual(auditCalls, []);
+				} else {
+					closeDownloader(children[4].child, 1);
+					assert.equal(stream.state, FIRST_TRACK_STREAM_STATES.ERROR);
+					assert.deepEqual(auditCalls, [{ owner, track }]);
+				}
+				assert.equal(children.length, 5);
+			} finally {
+				manager.stopAll("test_cleanup");
+			}
+		});
+	}
+});
+
+test("disconnect during SoundCloud resolution suppresses the late downloader and audit", async () => {
+	let resolve;
+	const pending = new Promise(done => { resolve = done; });
+	let auditCalls = 0;
+	const { manager, children } = createHarness(undefined, {
+		resolveSoundCloudFallback: () => pending,
+		onPremiumDetected: () => { auditCalls++; },
+	});
+	const owner = { userId: "user-a", sessionId: "session-a" };
+	const stream = manager.createStream({ owner, track: { type: "spotify" } });
+	const response = new PassThrough();
+	await manager.openStream(stream.id, owner, response);
+	closeDownloader(children[0].child, 1, MUSIC_PREMIUM_ERROR);
+	closeDownloader(children[2].child, 1);
+	response.destroy();
+	resolve([ARTIST_SOURCE, REPOST_SOURCE]);
+	await new Promise(done => setImmediate(done));
+	assert.equal(stream.reason, "client_disconnected");
+	assert.equal(children.length, 3);
+	assert.equal(auditCalls, 0);
+});
+
+test("a rejected SoundCloud resolver exhausts the sources and audits the Spotify premium failure", async () => {
+	let auditCalls = 0;
+	const { manager, children } = createHarness(undefined, {
+		resolveSoundCloudFallback: async () => { throw new Error("resolver unavailable"); },
+		onPremiumDetected: () => { auditCalls++; },
+	});
+	const owner = { userId: "user-a", sessionId: "session-a" };
+	const stream = manager.createStream({ owner, track: { type: "spotify" } });
+	await manager.openStream(stream.id, owner, new PassThrough());
+	closeDownloader(children[0].child, 1, MUSIC_PREMIUM_ERROR);
+	closeDownloader(children[2].child, 1);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(children.length, 3);
+	assert.equal(stream.state, FIRST_TRACK_STREAM_STATES.ERROR);
+	assert.equal(auditCalls, 1);
 });
 
 test("a source resolution error cleans the starting stream", async () => {

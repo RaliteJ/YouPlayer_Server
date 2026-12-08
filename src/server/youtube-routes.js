@@ -1,8 +1,17 @@
 import { logger } from './logger.js';
 import { RequestValidationError, requireYoutubeApiKey } from './validation.js';
+import { isExcludedYoutubeChannel } from './media-utils.js';
 import { createYoutubeGuestSearch } from './youtube-guest-search.js';
 
 const YOUTUBE_SEARCH_FILTERS = new Set(["all", "video", "playlist", "channel"]);
+
+// Seules les vidéos dont la chaîne est interdite sont retirées ; playlists,
+// chaînes, pagination et métadonnées de la réponse restent intacts.
+function filterExcludedChannelVideos(items) {
+	return (Array.isArray(items) ? items : [])
+		.filter(item => !(item?.id?.kind === "youtube#video"
+			&& isExcludedYoutubeChannel(item?.snippet?.channelTitle)));
+}
 
 export function registerYoutubeRoutes(app, {
 	requireAuth, sendJsonError, youtubeApiKey: API_KEY,
@@ -29,7 +38,7 @@ export function registerYoutubeRoutes(app, {
 			if (!API_KEY) {
 				// Recherche publique sans clé : sans filtre explicite, "all".
 				const items = await guestSearch(query, filter || "all");
-				return res.status(200).send({ items });
+				return res.status(200).send({ items: filterExcludedChannelVideos(items) });
 			}
 			const apiKey = requireYoutubeApiKey(API_KEY);
 			const baseUrl = "https://www.googleapis.com/youtube/v3/search";
@@ -54,7 +63,7 @@ export function registerYoutubeRoutes(app, {
 					throw new RequestValidationError("Recherche YouTube impossible", 502);
 				}
 				const data = await response.json();
-				return res.status(200).send({ ...data, items: data.items || [] });
+				return res.status(200).send({ ...data, items: filterExcludedChannelVideos(data.items) });
 			}
 
 			const videoUrl = searchUrl("video", 8);
@@ -75,7 +84,7 @@ export function registerYoutubeRoutes(app, {
 				...videoData,
 				items: [
 					...(playlistData.items || []),
-					...(videoData.items || [])
+					...filterExcludedChannelVideos(videoData.items)
 				]
 			};
 

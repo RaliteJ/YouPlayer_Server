@@ -7,6 +7,9 @@ import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import { downloadQueue } from './download-queue.js';
 import { logger } from './logger.js';
+import { resolveSoundCloudTracksForSpotify } from './soundcloud.js';
+import { downloadSoundCloudTrack } from './soundcloud-download.js';
+import { YOUTUBE_CHANNEL_MATCH_FILTER } from './media-utils.js';
 import { spotifyArtists, trackLikeKey, spotifyTrackIdForSource, youtubeVideoIdForSource } from '../client-utils.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -134,6 +137,7 @@ export function youtubeDownloadArgs(source, sessionID, id, { nodeBinary = proces
 		'--check-formats',
 		'--no-playlist', '--no-cookies', '--no-cache-dir',
 		'--output', path.join(MUSIQ_DIR, String(sessionID), `${String(id)}.%(ext)s`),
+		'--break-match-filters', YOUTUBE_CHANNEL_MATCH_FILTER,
 		'--', String(source)
 	];
 }
@@ -194,17 +198,122 @@ export async function resolveYoutubeStreamSource(song = {}, { resolveTrack = res
 	return canonicalYoutubeSource(getYoutubeUrlFromSpotifyTrack(searchedTrack));
 }
 
-async function downloadTrackWithSearchFallback(song, id, sessionID) {
-	const firstId = song.id || song.url;
+// One-shot public SoundCloud fallback for a confirmed Music Premium refusal
+// or exhausted YouTube alternatives. Explicitly gated
+// by the SoundCloud download flag and by the search configuration read in
+// the resolver itself, and only for the queue-uuid cache slots the
+// SoundCloud downloader accepts. A stale failure marker is cleared before
+// the fallback download so a recovered track is never masked by an older
+// YouTube failure; a failed fallback lets the caller rewrite it with the
+// preserved YouTube error. Resolves to the download result or null; the
+// caller then rethrows its original YouTube error.
+const SOUNDCLOUD_FALLBACK_CACHE_ID = /^queue-[a-f0-9-]{36}$/;
+
+function canTrySoundCloudDownload(id, fallback) {
+	return fallback?.downloadEnabled === true && SOUNDCLOUD_FALLBACK_CACHE_ID.test(String(id));
+}
+
+async function soundcloudFallbackDownload(song, id, sessionID, fallback, {
+	resolveSoundCloud = resolveSoundCloudTracksForSpotify,
+	downloadSoundCloud = downloadSoundCloudTrack
+} = {}) {
 	try {
-		return await download_youtube([firstId, id], sessionID);
+		if (!canTrySoundCloudDownload(id, fallback)) return null;
+		const resolved = await resolveSoundCloud(song, {
+			soundcloudEnabled: fallback.enabled === true,
+			soundcloudClientId: String(fallback.clientId || ''),
+			soundcloudClientSecret: String(fallback.clientSecret || ''),
+			soundcloudWebSearchEnabled: fallback.webSearchEnabled === true
+		});
+		const permalinks = [...new Set(Array.isArray(resolved) ? resolved : [resolved])]
+			.filter(url => typeof url === 'string' && url.startsWith('https://soundcloud.com/'))
+			.slice(0, 2);
+		if (permalinks.length === 0) return null;
+		await clearDownloadFailed(sessionID, id);
+		let position = 0;
+		for (const permalink of permalinks) {
+			position += 1;
+			try {
+				logger.info(`Secours SoundCloud public (${position}/${permalinks.length}) pour ${id}`);
+				return await downloadSoundCloud(
+					{ url: permalink, sessionId: String(sessionID), cacheId: String(id) },
+					{ musiqDir: MUSIQ_DIR, fullTrackOnly: true },
+				);
+			} catch (err) {
+				logger.warn(`Source SoundCloud ${position} indisponible pour ${id}: ${err.message}`);
+			}
+		}
+		return null;
+	} catch (err) {
+		logger.warn('Secours SoundCloud indisponible:', err.message);
+		return null;
+	}
+}
+
+function onceSoundCloudDownload(song, id, sessionID, fallback, dependencies) {
+	let attempted = false;
+	return async () => {
+		if (attempted) return null;
+		attempted = true;
+		return soundcloudFallbackDownload(song, id, sessionID, fallback, dependencies);
+	};
+}
+
+function musicPremiumError() {
+	return new Error('Cette vidéo est réservée aux membres YouTube Music Premium');
+}
+
+export async function downloadTrackWithSearchFallback(song, id, sessionID, {
+	downloadYoutube = download_youtube,
+	searchTrack = getYoutubeTrackFromSearch,
+	probeYoutubePremium,
+	soundcloudFallback = null,
+	resolveSoundCloud = resolveSoundCloudTracksForSpotify,
+	downloadSoundCloud = downloadSoundCloudTrack
+} = {}) {
+	const firstId = song.id || song.url;
+	const premiumError = musicPremiumError();
+	const trySoundCloud = onceSoundCloudDownload(song, id, sessionID, soundcloudFallback,
+		{ resolveSoundCloud, downloadSoundCloud });
+	async function trySource(source) {
+		if (!song.__sourceOverride && song.type === 'youtube' && canTrySoundCloudDownload(id, soundcloudFallback)
+			&& probeYoutubePremium && await probeYoutubePremium(source)) {
+			const recovered = await trySoundCloud();
+			if (recovered) return { result: recovered, usedSoundCloud: true };
+			throw premiumError;
+		}
+		return { result: await downloadYoutube([source, id], sessionID), usedSoundCloud: false };
+	}
+	try {
+		return (await trySource(firstId)).result;
 	} catch (err) {
 		logger.warn(`Téléchargement initial échoué pour ${id}, fallback recherche YouTube:`, err.message);
-		const fallbackTrack = await getYoutubeTrackFromSearch(song);
+		let fallbackTrack = null;
+		try {
+			fallbackTrack = await searchTrack(song);
+		} catch (searchErr) {
+			// YouTube search exhausted: the SoundCloud fallback still applies,
+			// and this search error stays the one surfaced on its failure.
+			const recovered = await trySoundCloud();
+			if (recovered) return recovered;
+			throw err === premiumError ? err : searchErr;
+		}
 		if (!fallbackTrack?.id || fallbackTrack.id === firstId) {
+			const recovered = await trySoundCloud();
+			if (recovered) return recovered;
 			throw err;
 		}
-		const result = await download_youtube([fallbackTrack.id, id], sessionID);
+		let result;
+		try {
+			const attempt = await trySource(fallbackTrack.id);
+			if (attempt.usedSoundCloud) return attempt.result;
+			result = attempt.result;
+		} catch (secondErr) {
+			logger.warn(`Téléchargement fallback YouTube échoué pour ${id}:`, secondErr.message);
+			const recovered = await trySoundCloud();
+			if (recovered) return recovered;
+			throw secondErr;
+		}
 		try {
 			await updatePlaylistTrack(song, fallbackTrack);
 		} catch (updateErr) {
@@ -216,7 +325,10 @@ async function downloadTrackWithSearchFallback(song, id, sessionID) {
 
 export async function download_spotify(arg, sessionID, song = {}, {
 	resolveTrack = resolveMusicTrack, downloadYoutube = download_youtube,
-	onPremiumAudit = null
+	probeYoutubePremium,
+	onPremiumAudit = null, soundcloudFallback = null,
+	resolveSoundCloud = resolveSoundCloudTracksForSpotify,
+	downloadSoundCloud = downloadSoundCloudTrack
 } = {}){
 	logger.debug("Argument recu: download_spotify", arg[1]);
 	const forced = forcedYoutubeSource(song);
@@ -229,7 +341,10 @@ export async function download_spotify(arg, sessionID, song = {}, {
 		return forcedResult;
 	}
 	const excludeIds = [];
+	const trySoundCloud = onceSoundCloudDownload(song, arg[1], sessionID, soundcloudFallback,
+		{ resolveSoundCloud, downloadSoundCloud });
 	let sawPremiumError = false;
+	let probedPremiumError = null;
 	let lastError = null;
 	for (let attempt = 0; attempt < 3; attempt++) {
 		let track;
@@ -238,7 +353,7 @@ export async function download_spotify(arg, sessionID, song = {}, {
 		} catch (err) {
 			// Resolver exhausted or failed: the premium flag stays alive for
 			// the audit below.
-			lastError = err;
+			if (!probedPremiumError || lastError !== probedPremiumError) lastError = err;
 			break;
 		}
 		const source = getYoutubeUrlFromSpotifyTrack(track);
@@ -248,6 +363,13 @@ export async function download_spotify(arg, sessionID, song = {}, {
 		}
 		let result;
 		try {
+			if (canTrySoundCloudDownload(arg[1], soundcloudFallback) && probeYoutubePremium && await probeYoutubePremium(source)) {
+				const recovered = await trySoundCloud();
+				if (recovered) return recovered;
+				sawPremiumError = true;
+				probedPremiumError = musicPremiumError();
+				throw probedPremiumError;
+			}
 			result = await downloadYoutube([source, arg[1]], sessionID);
 		} catch (err) {
 			if (isPremiumYoutubeError(err)) sawPremiumError = true;
@@ -265,6 +387,14 @@ export async function download_spotify(arg, sessionID, song = {}, {
 		}
 		return result;
 	}
+	// One-shot public SoundCloud fallback once every YouTube alternative is
+	// exhausted (premium refusals included; a forced source never reaches
+	// this path). A public match serves the same cache slot: no playlist
+	// rewrite, and no premium audit since the track is playable again. A
+	// skipped or failed fallback preserves the original YouTube error and
+	// the audit exactly as before.
+	const recovered = await trySoundCloud();
+	if (recovered) return recovered;
 	// Premium audit: only when at least one YouTube attempt was explicitly
 	// premium-blocked AND no YouTube source succeeded. If any attempt
 	// succeeded above, this code is never reached. The callback receives
@@ -299,7 +429,9 @@ async function performYoutubeDownload(arg, sessionID) {
 				if (stdout) logger.debug(stdout);
 				if (stderr) logger.debug(stderr);
 				if (error) {
-					logger.error("Erreur yt-dlp:", error);
+					logger.warn(isPremiumYoutubeError(error)
+						? "yt-dlp: source refusée (Music Premium)"
+						: "yt-dlp: erreur extracteur");
 					reject(error);
 					return;
 				}
@@ -348,7 +480,7 @@ export function check_downloaded(id, sessionID) {
 	}
 }
 
-export function chargement_video(song, id, sessionID, onPremiumAudit = null) {
+export function chargement_video(song, id, sessionID, onPremiumAudit = null, soundcloudFallback = null, probeYoutubePremium) {
 	const key = downloadKey(sessionID, id);
 	if (pendingDownloads.has(key)) return pendingDownloads.get(key);
 	const enqueueDownload = (task) => {
@@ -362,16 +494,18 @@ export function chargement_video(song, id, sessionID, onPremiumAudit = null) {
 
 	if (song.type === "spotify") {
 		logger.debug("Téléchargement Spotify:", id);
-		return enqueueDownload(() => download_spotify([song.url, id], sessionID, song,
-			typeof onPremiumAudit === 'function' ? { onPremiumAudit } : {}));
+		return enqueueDownload(() => download_spotify([song.url, id], sessionID, song, {
+			...(typeof onPremiumAudit === 'function' ? { onPremiumAudit } : {}), probeYoutubePremium,
+			soundcloudFallback
+		}));
 	}
 	else if (song.id) {
 		logger.debug("Téléchargement depuis l'ID YouTube enregistré");
-		return enqueueDownload(() => downloadTrackWithSearchFallback(song, id, sessionID));
+		return enqueueDownload(() => downloadTrackWithSearchFallback(song, id, sessionID, { soundcloudFallback, probeYoutubePremium }));
 	}
 	else if (song.type == "youtube") {
 		logger.debug("Téléchargement YouTube");
-		return enqueueDownload(() => downloadTrackWithSearchFallback(song, id, sessionID));
+		return enqueueDownload(() => downloadTrackWithSearchFallback(song, id, sessionID, { soundcloudFallback, probeYoutubePremium }));
 
 	}
 }

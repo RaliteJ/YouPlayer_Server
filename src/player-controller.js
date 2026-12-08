@@ -959,14 +959,16 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
         this.logNextDiagnostic('SPECIAL_ERROR_HANDLER_START', {
             streamId: this.currentSpecialStream.id
         }, true);
-        if (this.lastPlaybackState?.current?.type === 'spotify' && this.currentId != null) {
+        if (['spotify', 'youtube'].includes(this.lastPlaybackState?.current?.type) && this.currentId != null) {
             const recovery = { trackId: this.currentId };
             this.spotifyStreamRecovery = recovery;
             const isCurrent = () => this.spotifyStreamRecovery === recovery
                 && this.currentId === recovery.trackId && !this.currentSpecialStream && !this.userPausedAudio;
-            void this.stopSpecialPlayback('source_error', { preserveAudio: true });
+            const stopping = this.stopSpecialPlayback('source_error', { preserveAudio: true });
             this.showNotice('Recherche d’une autre source pour ce morceau…');
             try {
+                if (this.lastPlaybackState?.current?.type === 'youtube') await stopping;
+                if (!isCurrent()) return;
                 const path = await this.waitForTrackReady(recovery.trackId, 120000, { silent: true, isCurrent });
                 if (!isCurrent()) return;
                 if (path) {

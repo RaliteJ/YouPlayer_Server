@@ -2,6 +2,7 @@ import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { logger } from './logger.js';
 
 // Generates one temporary SoundCloud track per session cache slot.
 // Node stdlib only: no network of our own, no shell, no persistence outside
@@ -45,6 +46,7 @@ export function canonicalSoundCloudTrackUrl(value) {
 
 export async function downloadSoundCloudTrack({ url, sessionId, cacheId }, {
 	musiqDir,
+	fullTrackOnly = false,
 	execFileImpl = execFileImplDefault
 } = {}) {
 	const permalink = canonicalSoundCloudTrackUrl(url);
@@ -68,7 +70,7 @@ export async function downloadSoundCloudTrack({ url, sessionId, cacheId }, {
 			'--no-cookies-from-browser',
 			'--no-cache-dir',
 			'--quiet',
-			'--format', 'bestaudio/best',
+			'--format', fullTrackOnly === true ? 'bestaudio[format_id!*=preview]/best[format_id!*=preview]' : 'bestaudio/best',
 			'--max-filesize', '35M',
 			'--extract-audio',
 			'--audio-format', 'mp3',
@@ -108,6 +110,14 @@ export async function downloadSoundCloudTrack({ url, sessionId, cacheId }, {
 		}
 		return finalPath;
 	} catch (error) {
+		const stderr = String(error?.stderr || '');
+		if (stderr.includes('Requested format is not available')) {
+			logger.warn('SoundCloud: format demandé indisponible (extrait ou politique)');
+		} else if (stderr.includes('429') || stderr.includes('Too Many Requests')) {
+			logger.warn('SoundCloud: limite de requêtes (429)');
+		} else {
+			logger.warn('SoundCloud: échec extracteur');
+		}
 		// stdout, stderr, exit codes and URL signatures stay here: one safe,
 		// generic message covers timeout, missing format and upstream errors.
 		throw new Error(GENERIC_ERROR);

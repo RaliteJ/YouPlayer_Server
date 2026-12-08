@@ -1,7 +1,7 @@
 import YTMusic from 'ytmusic-api';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { decodeHtmlEntities } from './media-utils.js';
+import { decodeHtmlEntities, isExcludedYoutubeChannel } from './media-utils.js';
 
 const execFileAsync = promisify(execFile);
 const cache = new Map();
@@ -54,20 +54,29 @@ export function selectMusicMatch(song, results = []) {
 	const title = normalize(cleanTitle(song.title || song.name));
 	const fullArtist = cleanArtist(song.artist);
 	const artists = [fullArtist, mainArtist(song.artist)].filter(Boolean);
+	const collaborators = String(song.artist || "").split(/,\s*/).slice(1).map(cleanArtist).filter(Boolean);
 	if (!title || !artists.length) return null;
 	let best = null;
 	let bestScore = 0;
 	for (const result of results) {
 		if (!/^[\w-]{11}$/.test(result?.videoId || '')) continue;
 		let candidateTitle = cleanTitle(result.name || result.title);
-		const candidateArtists = [result.artist?.name, result.author?.name].filter(Boolean);
+		const sourceNames = [result.artist?.name, result.author?.name, result.channel?.name].filter(Boolean);
+		// Chaînes à publications muettes : jamais une correspondance
+		// automatique ; le titre du morceau n'est jamais filtré ici.
+		if (sourceNames.some(isExcludedYoutubeChannel)) continue;
+		const artistInMetadata = sourceNames.some(name => artists.includes(mainArtist(name)));
+		let artistInTitle = false;
+		let collaboratorInTitle = false;
 		// YouTube videos often put the performer in the title, rather than in
 		// the channel name. Only a separated performer/title pair is accepted.
 		const parts = candidateTitle.split(/\s+(?:[-–—|]|\/\/)\s+/);
 		if (parts.length > 1) {
 			for (const index of [0, parts.length - 1]) {
-				if (artists.includes(mainArtist(parts[index]))) {
-					candidateArtists.push(parts[index]);
+				const credit = mainArtist(parts[index]);
+				if (artists.includes(credit) || collaborators.includes(credit)) {
+					artistInTitle = artists.includes(credit);
+					collaboratorInTitle = !artistInTitle;
 					candidateTitle = parts.filter((_, i) => i !== index).join(' - ');
 					break;
 				}
@@ -77,15 +86,21 @@ export function selectMusicMatch(song, results = []) {
 		const normalizedTitle = normalize(candidateTitle);
 		if ((title.match(/\d+/g) || []).join('|') !== (normalizedTitle.match(/\d+/g) || []).join('|')) continue;
 		const titleScore = similarity(title, normalizedTitle);
-		const artistScore = Math.max(0, ...candidateArtists.flatMap(candidate =>
-			artists.map(artist => similarity(artist, mainArtist(candidate)))));
-		if (titleScore < 0.88 || artistScore !== 1) continue;
+		const collaboratorChannel = normalizedTitle === title
+			&& variants(song.title || song.name) === variants(result.name || result.title)
+			&& [result.author?.name, result.channel?.name].some(name => collaborators.includes(cleanArtist(name)));
 		const duration = Number(song.duration_ms) / 1000;
 		const candidateDuration = Number(result.duration ?? result.seconds);
+		const collaboratorCredit = collaboratorInTitle && normalizedTitle === title
+			&& variants(song.title || song.name) === variants(result.name || result.title)
+			&& duration > 0 && candidateDuration > 0
+			&& Math.abs(duration - candidateDuration) <= 3;
+		if (titleScore < 0.88 || (!artistInMetadata && !artistInTitle && !collaboratorChannel && !collaboratorCredit)) continue;
 		if (duration > 0 && candidateDuration > 0
 			&& Math.abs(duration - candidateDuration) > Math.max(10, duration * 0.05)) continue;
 		const albumScore = similarity(normalize(song.album), normalize(result.album?.name));
-		const score = titleScore * 60 + artistScore * 35 + albumScore * 5;
+		// Prefer a source name matching the artist when the title and album are close.
+		const score = titleScore * 60 + albumScore * 5 + (artistInMetadata ? 2 : collaboratorChannel ? 1 : 0);
 		if (score > bestScore) { best = result; bestScore = score; }
 	}
 	return best;
@@ -118,6 +133,8 @@ export async function searchYoutubeVideos(query, { execFileImpl = execFileAsync 
 			videoId: entry.id,
 			title: entry.title,
 			author: { name: entry.uploader || entry.channel || '' },
+			...(entry.channel && entry.uploader && entry.channel !== entry.uploader
+				? { channel: { name: entry.channel } } : {}),
 			seconds: entry.duration
 		}))
 	};

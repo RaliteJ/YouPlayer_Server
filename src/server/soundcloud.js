@@ -77,19 +77,18 @@ const oEmbedArtworkCache = new Map();
 const OEMBED_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const OEMBED_CACHE_MAX = 512;
 
-function cachedOEmbedArtwork(permalink) {
+function cachedOEmbedMeta(permalink) {
 	const entry = oEmbedArtworkCache.get(permalink);
-	if (!entry) return undefined;
-	if (entry.expiresAt <= Date.now()) {
+	if (!entry || entry.expiresAt <= Date.now()) {
 		oEmbedArtworkCache.delete(permalink);
 		return undefined;
 	}
-	return entry.artwork;
+	return entry;
 }
 
-function rememberOEmbedArtwork(permalink, artwork) {
-	if (typeof artwork !== 'string') return;
-	oEmbedArtworkCache.set(permalink, { artwork, expiresAt: Date.now() + OEMBED_CACHE_TTL_MS });
+function rememberOEmbedMeta(permalink, meta) {
+	if (!meta || (meta.artwork === undefined && meta.authorName === undefined && meta.authorSlug === undefined)) return;
+	oEmbedArtworkCache.set(permalink, { ...meta, expiresAt: Date.now() + OEMBED_CACHE_TTL_MS });
 	if (oEmbedArtworkCache.size > OEMBED_CACHE_MAX) {
 		let oldest = null;
 		for (const [key, entry] of oEmbedArtworkCache) {
@@ -120,16 +119,15 @@ function withOEmbedSlot(task) {
 }
 
 // One canonical track permalink, one fixed public oEmbed endpoint. The body
-// stays bounded before parsing, and only the thumbnail is read, then strictly
-// revalidated: every other upstream field is ignored on purpose.
-async function fetchSoundCloudOEmbedArtwork(permalink, fetchImpl) {
-	const cached = cachedOEmbedArtwork(permalink);
+// stays bounded before parsing. Only cover and author metadata are read.
+async function fetchSoundCloudOEmbedMeta(permalink, fetchImpl) {
+	const cached = cachedOEmbedMeta(permalink);
 	if (cached !== undefined) return cached;
 	const url = new URL(SOUNDCLOUD_OEMBED_URL);
 	url.searchParams.set('format', 'json');
 	url.searchParams.set('url', permalink);
 	return withOEmbedSlot(async () => {
-		const raced = cachedOEmbedArtwork(permalink);
+		const raced = cachedOEmbedMeta(permalink);
 		if (raced !== undefined) return raced;
 		const response = await fetchImpl(url, {
 			headers: { Accept: 'application/json' }, credentials: 'omit',
@@ -149,10 +147,32 @@ async function fetchSoundCloudOEmbedArtwork(permalink, fetchImpl) {
 		}
 		payload += decoder.decode();
 		const data = JSON.parse(payload);
-		const artwork = validSoundCloudMediaUrl(data?.thumbnail_url);
-		if (artwork) rememberOEmbedArtwork(permalink, artwork);
-		return artwork;
+		const meta = {
+			artwork: validSoundCloudMediaUrl(data?.thumbnail_url) ?? undefined,
+			authorName: typeof data?.author_name === 'string' && data.author_name.trim() ? data.author_name.trim() : undefined,
+			authorSlug: soundCloudProfileSlug(data?.author_url) ?? undefined,
+		};
+		rememberOEmbedMeta(permalink, meta);
+		return meta;
 	});
+}
+
+function soundCloudProfileSlug(value) {
+	try {
+		const parsed = new URL(String(value || ''));
+		if (parsed.protocol !== 'https:' || parsed.hostname !== 'soundcloud.com'
+			|| parsed.username || parsed.password || parsed.port) return null;
+		const segments = parsed.pathname.split('/').filter(Boolean);
+		if (segments.length !== 1 || !/^[A-Za-z0-9_-]+$/.test(segments[0])) return null;
+		return segments[0];
+	} catch {
+		return null;
+	}
+}
+
+async function fetchSoundCloudOEmbedArtwork(permalink, fetchImpl) {
+	const meta = await fetchSoundCloudOEmbedMeta(permalink, fetchImpl);
+	return meta?.artwork;
 }
 
 // Cover enrichment: every track gets its best chance, and a missing or failed
@@ -229,23 +249,65 @@ function scPremiumVariantSet(value) {
 	return [...new Set(scPremiumNormalize(value).match(SC_PREMIUM_VARIANTS) || [])].sort().join('|');
 }
 
+function scPremiumTitleScore(title, variants, candidateTitle) {
+	if (scPremiumVariantSet(candidateTitle) !== variants) return 0;
+	return scPremiumSimilarity(title, scPremiumNormalize(scPremiumCleanTitle(candidateTitle)));
+}
+
 // Conservative identity matching: fail closed on any doubt. A candidate must
 // have compatible variants, title similarity ≥0.88, artist similarity ≥0.90,
 // and duration within ±max(10s, 5%) when both sides expose one.
-function scPremiumMatchTrack(song, candidates) {
+function scPremiumLabelMatch(songTitle, songArtist, songVariants, durationSec, candidate) {
+	if (scPremiumVariantSet(candidate.title) !== songVariants) return null;
+	const parts = String(candidate.title || '').split(/\s+[-–—|]\s+/);
+	if (parts.length !== 2) {
+		return null;
+	}
+	for (const creditIndex of [0, 1]) {
+		const credited = scPremiumMainArtist(parts[creditIndex]);
+		if (scPremiumSimilarity(songArtist, credited) < SC_PREMIUM_THRESHOLD_ARTIST) {
+			continue;
+		}
+		const effectiveTitle = scPremiumCleanTitle(parts[1 - creditIndex]);
+		if (!effectiveTitle || scPremiumVariantSet(effectiveTitle) !== songVariants) {
+			continue;
+		}
+		const titleScore = scPremiumSimilarity(songTitle, scPremiumNormalize(effectiveTitle));
+		if (titleScore < SC_PREMIUM_THRESHOLD_TITLE) {
+			continue;
+		}
+		const candidateDuration = Number(candidate.duration);
+		if (durationSec > 0 && candidateDuration > 0
+			&& Math.abs(durationSec - candidateDuration / 1000) > Math.max(10, durationSec * 0.05)) {
+			continue;
+		}
+		return { candidate, score: titleScore * 70 };
+	}
+	return null;
+}
+
+function isAdjacentTransposition(title, candidate) {
+	if (title.length < 7 || title.length !== candidate.length) return false;
+	let index = 0;
+	while (index < title.length && title[index] === candidate[index]) index++;
+	return index < title.length - 1
+		&& title[index] === candidate[index + 1]
+		&& title[index + 1] === candidate[index]
+		&& title.slice(index + 2) === candidate.slice(index + 2);
+}
+
+function scPremiumMatches(song, candidates) {
 	const title = scPremiumNormalize(scPremiumCleanTitle(song.title || song.name));
 	const artist = scPremiumMainArtist(song.artist);
-	if (!title || !artist) return null;
+	if (!title || !artist) return { verified: null, reposts: [] };
 	const songVariants = scPremiumVariantSet(song.title || song.name);
 	const durationSec = Number(song.duration_ms) / 1000;
 	let best = null;
 	let bestScore = 0;
 	for (const candidate of candidates) {
-		const candidateTitle = scPremiumCleanTitle(candidate.title || '');
 		const candidateArtist = scPremiumMainArtist(candidate.artist || '');
-		if (!candidateTitle || !candidateArtist) continue;
-		if (scPremiumVariantSet(candidate.title || '') !== songVariants) continue;
-		const titleScore = scPremiumSimilarity(title, scPremiumNormalize(candidateTitle));
+		if (!candidateArtist) continue;
+		const titleScore = scPremiumTitleScore(title, songVariants, candidate.title);
 		if (titleScore < SC_PREMIUM_THRESHOLD_TITLE) continue;
 		const artistScore = scPremiumSimilarity(artist, candidateArtist);
 		if (artistScore < SC_PREMIUM_THRESHOLD_ARTIST) continue;
@@ -256,7 +318,42 @@ function scPremiumMatchTrack(song, candidates) {
 		const score = titleScore * 70 + artistScore * 30;
 		if (score > bestScore) { best = candidate; bestScore = score; }
 	}
-	return best;
+	// Sources secondaires (voir commentaire) :	// (voir commentaire ci-dessous)	// Clearly identified republication: the label credits the main artist,
+	// the uploader being distinct. The priority remains a match with a
+	// verified artist (minimum score of the verified path: 0.88*70+0.90*30).
+	const ranked = [];
+	for (const candidate of candidates) {
+		if (candidate === best) {
+			continue;
+		}
+		const match = scPremiumLabelMatch(title, artist, songVariants, durationSec, candidate);
+		if (match !== null) {
+			ranked.push(match);
+		} else {
+			// Sans crédit : titre exact normalisé uniquement, score fixe 0
+			// (jamais devant une republication créditée ; tri stable conservé).
+			const uncreditedTitle = scPremiumNormalize(scPremiumCleanTitle(candidate.title || ''));
+			const candidateDuration = Number(candidate.duration);
+			const exact = uncreditedTitle === title;
+			if ((exact || isAdjacentTransposition(title, uncreditedTitle))
+				&& scPremiumVariantSet(candidate.title || '') === songVariants
+				&& (!(durationSec > 0 && candidateDuration > 0)
+					|| Math.abs(durationSec - candidateDuration / 1000) <= Math.max(10, durationSec * 0.05))) {
+				ranked.push({ candidate, score: exact ? 0 : -1 });
+			}
+		}
+	}
+	ranked.sort((a, b) => b.score - a.score);
+	const reposts = [];
+	for (const match of ranked) {
+		if (!reposts.some(previous => previous.url === match.candidate.url)) {
+			reposts.push(match.candidate);
+		}
+		if (reposts.length === 2) {
+			break;
+		}
+	}
+	return { verified: best, reposts };
 }
 
 // Minimal standalone OAuth token for the premium fallback search. Distinct
@@ -306,37 +403,119 @@ async function scPremiumOfficialSearch(query, clientId, clientSecret, fetchImpl)
 	}));
 }
 
-// Standalone resolver for the Spotify premium fallback. Searches SoundCloud
-// (official or web mode), applies strict identity controls, and returns a
-// single canonical track URL or null. Never throws: any doubt fails closed.
-export async function resolveSoundCloudTrackForSpotify(song, {
+// Standalone resolver for the premium fallback: one search (official or web
+// mode), strict identity controls, and 0-2 canonical URLs ordered
+// [artist source, distinct repost]. Never throws: any doubt fails closed.
+export async function resolveSoundCloudTracksForSpotify(song, {
 	soundcloudEnabled = false,
 	soundcloudClientId = '',
 	soundcloudClientSecret = '',
 	soundcloudWebSearchEnabled = false,
-	fetchImpl = (...args) => fetch(...args)
+	fetchImpl = (...args) => fetch(...args),
 } = {}) {
-	const query = [song?.artist, song?.title || song?.name]
+	const songArtist = scPremiumMainArtist(song?.artist || "");
+	const rawTitle = song?.title || song?.name || "";
+	// Entrée YouTube : la requête brute ("Artiste - Topic - Titre (feat. X)")
+	// ne retrouve rien ; composer avec l'artiste sans suffixe et le titre
+	// nettoyé. Spotify et anciens tests : requête inchangée.
+	const queryParts = song?.type === "youtube"
+		? [songArtist, scPremiumCleanTitle(rawTitle)]
+		: [song?.artist, rawTitle];
+	const query = queryParts
 		.filter(Boolean).map(value => String(value).trim()).filter(Boolean).join(' ');
-	if (!query) return null;
+	if (!songArtist || !query) {
+		return [];
+	}
 	const official = soundcloudEnabled && soundcloudClientId && soundcloudClientSecret;
 	const web = soundcloudWebSearchEnabled;
-	if (!official && !web) return null;
-	try {
-		const candidates = official
-			? await scPremiumOfficialSearch(query, soundcloudClientId, soundcloudClientSecret, fetchImpl)
-			: await searchPublicSoundCloud(query, fetchImpl);
-		const match = scPremiumMatchTrack(song, candidates);
-		if (!match) return null;
-		try {
-			return canonicalSoundCloudTrackUrl(match.url);
-		} catch {
-			return null;
+	if (!official && !web) {
+		return [];
+	}
+	// Une seule recherche (officielle ou web) avec la requête composée ;
+	// l'enrichissement oEmbed n'a lieu qu'en mode web.
+	const search = async (rawQuery) => {
+		const searchQuery = rawQuery.replaceAll("’", "'");
+		const found = official
+			? await scPremiumOfficialSearch(searchQuery, soundcloudClientId, soundcloudClientSecret, fetchImpl)
+			: await searchPublicSoundCloud(searchQuery, fetchImpl, { includeArtwork: false });
+		if (!official) {
+			await Promise.all(found.map(async candidate => {
+				if (scPremiumTitleScore(scPremiumNormalize(scPremiumCleanTitle(rawTitle)), scPremiumVariantSet(rawTitle), candidate.title) < SC_PREMIUM_THRESHOLD_TITLE) return;
+				try {
+					const meta = await fetchSoundCloudOEmbedMeta(candidate.url, fetchImpl);
+					if (meta?.authorName && meta.authorSlug === new URL(candidate.url).pathname.split('/')[1]) {
+						candidate.artist = meta.authorName;
+					}
+				} catch {
+					// conserve le slug
+				}
+			}));
 		}
+		return found;
+	};
+	try {
+		const candidates = await search(query);
+		let matches = scPremiumMatches(song, candidates);
+		if (song?.type === 'spotify' && matches.reposts.length === 0) {
+			// Recherche complémentaire unique, requête normalisée (artiste sans
+			// invités, titre nettoyé) ; fusion par URL, même classification ;
+			// en cas d'échec, le résultat initial est conservé.
+			const normalizedQuery = [songArtist, scPremiumCleanTitle(rawTitle)]
+				.filter(Boolean).map(value => String(value).trim())
+				.filter(Boolean).join(' ');
+			if (normalizedQuery.toLowerCase() !== query.toLowerCase()) {
+				try {
+					const extra = await search(normalizedQuery);
+					const seen = new Set(candidates.map(candidate => candidate.url));
+					for (const candidate of extra) {
+						if (!seen.has(candidate.url)) {
+							seen.add(candidate.url);
+							candidates.push(candidate);
+						}
+					}
+					matches = scPremiumMatches(song, candidates);
+				} catch {
+					// seconde recherche indisponible : résultat initial conservé
+				}
+			}
+		}
+		const { verified, reposts } = matches;
+		const ordered = [];
+		let artistSource = verified ?? null;
+		if (artistSource !== null) {
+			ordered.push(artistSource);
+		}
+		for (const candidate of reposts) {
+			if (ordered.length >= 2) {
+				break;
+			}
+			if (candidate === artistSource) {
+				continue;
+			}
+			ordered.push(candidate);
+		}
+		const urls = [];
+		for (const entry of ordered) {
+			try {
+				const canonical = canonicalSoundCloudTrackUrl(entry.url);
+				if (!urls.includes(canonical)) {
+					urls.push(canonical);
+				}
+			} catch {
+				// invalid permalink: ignored
+			}
+		}
+		return urls.slice(0, 2);
 	} catch {
 		// The fallback itself must never break the playback path.
-		return null;
+		return [];
 	}
+}
+
+// Compatibility wrapper for the previous singular API: first ordered source.
+export async function resolveSoundCloudTrackForSpotify(song, opts = {}) {
+	const ordered = await resolveSoundCloudTracksForSpotify(song, opts);
+	return ordered[0] ?? null;
 }
 
 // SoundCloud media URLs in responses are display-only: the server never
@@ -369,7 +548,7 @@ function publicTrackTitle(value) {
 	}).replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 
-async function searchPublicSoundCloud(query, fetchImpl) {
+async function searchPublicSoundCloud(query, fetchImpl, { includeArtwork = true } = {}) {
 	const url = new URL(PUBLIC_SEARCH_URL);
 	url.searchParams.set('q', query);
 	const response = await fetchImpl(url, {
@@ -402,7 +581,7 @@ async function searchPublicSoundCloud(query, fetchImpl) {
 		tracks.push({ title, artist, url: `https://soundcloud.com${path}` });
 		if (tracks.length === 20) break;
 	}
-	await attachSoundCloudArtworks(tracks, fetchImpl);
+	if (includeArtwork) await attachSoundCloudArtworks(tracks, fetchImpl);
 	return tracks;
 }
 

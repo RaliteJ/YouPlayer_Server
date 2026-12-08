@@ -476,7 +476,14 @@ test('media and private-stream failures report the failed track without waiting 
 		const reports = [];
 		app.currentId = '0';
 		app.lastPlaybackState = { current: { type: 'youtube', url: 'https://www.youtube.com/watch?v=abcdefghijk' } };
-		app.apiFetch = (endpoint, method, body) => { reports.push({ endpoint, method, body }); return new Promise(() => {}); };
+		// Seule la télémétrie reste pendante ; le chemin YouTube attend un
+		// arrêt backend puis sonde : simuler l'arrêt et une récupération épuisée.
+		app.apiFetch = (endpoint, method, body) => {
+			reports.push({ endpoint, method, body });
+			return endpoint === '/playback/unplayable' ? new Promise(() => {}) : {};
+		};
+		app.stopSpecialPlayback = async () => { app.currentSpecialStream = null; };
+		app.waitForTrackReady = async () => null;
 		if (!special) app.currentSpecialStream = null;
 		await (special ? app.handleSpecialStreamError() : app.handleMainAudioError());
 		assert.equal(reports.length, 1);
@@ -673,6 +680,10 @@ test('a terminal toggle rejection on the current special stream follows the stre
 		if (endpoint === '/playback/unplayable') { reports.push({ ...body }); return {}; }
 		return {};
 	};
+	// Le chemin YouTube attend l'arrêt backend : simuler l'arrêt et une
+	// récupération épuisée ; les assertions de télémétrie restent inchangées.
+	app.stopSpecialPlayback = async () => { app.currentSpecialStream = null; };
+	app.waitForTrackReady = async () => null;
 	const stream = { id: 'live', nextEnabled: true };
 	app.currentSpecialStream = stream;
 	const audio = app.specialPlayer;
@@ -808,6 +819,10 @@ test('a lone terminal rejection of a special stream start reports once and a lat
 		if (endpoint === '/playback/unplayable') { reports.push({ ...body }); return {}; }
 		return {};
 	};
+	// Le rejet terminal attend l'arrêt backend du flux : simuler la réponse
+	// d'arrêt (le parcours preserveAudio ne met plus l'élément en pause).
+	app.stopSpecialPlayback = async () => { app.currentSpecialStream = null; };
+	app.waitForTrackReady = async () => null;
 	app.specialPlayer.play = () => Promise.reject(Object.assign(new Error('x'), { name: 'NotSupportedError' }));
 	await app.startSpecialPlayback({ stream_id: 'stream-one', audio_url: '/audio/stream-one', first_track_next_enabled: true, queue: [] });
 	assert.equal(reports.length, 1);

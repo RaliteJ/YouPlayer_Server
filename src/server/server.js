@@ -1,7 +1,7 @@
 import { registerPlaybackRoutes } from './playback-routes.js';
 import { registerSponsorBlockRoutes } from './sponsorblock.js';
 import { registerYoutubeRoutes } from './youtube-routes.js';
-import { registerSoundCloudRoutes } from './soundcloud.js';
+import { registerSoundCloudRoutes, resolveSoundCloudTracksForSpotify } from './soundcloud.js';
 import { registerHealthRoutes, checkWritableDirectories } from './health-routes.js';
 import { registerSpotifyRoutes } from './spotify-routes.js';
 import { createPlaylistAccess } from './playlist-access.js';
@@ -22,6 +22,7 @@ import { createClient as createRedisClient } from "redis";
 import { resolveYoutubeStreamSource } from './download.js';
 import { canonicalSoundCloudTrackUrl } from './soundcloud-download.js';
 import { createFirstTrackStreamManager } from './first-track-streams.js';
+import { createYoutubePremiumProbe } from './youtube-premium/watch-probe.js';
 import { PLAYLISTS_DIR } from './playlist-files.js';
 import { createYouplayerStore, seedTestStore } from './youplayer-store.js';
 import { loadLocalEnv, loadServerConfig } from './config.js';
@@ -64,7 +65,14 @@ const app = express();
 const PORT = config.port;
 const AUTH_ENABLED = config.authEnabled;
 const SESSION_SECRET = config.sessionSecret;
+const hasSoundCloudSearch = config.soundcloudWebSearchEnabled === true
+	|| Boolean(config.soundcloudEnabled && config.soundcloudClientId && config.soundcloudClientSecret);
+const youtubePremiumProbe = process.env.NODE_ENV !== 'test'
+	&& config.soundcloudDownloadEnabled === true && hasSoundCloudSearch
+	? createYoutubePremiumProbe()
+	: undefined;
 const firstTrackStreams = createFirstTrackStreamManager({
+	youtubePremiumProbe,
 	resolveSource(track) {
 		// SoundCloud garde son permalink canonique nu: jamais de substitution
 		// YouTube. La configuration doit être explicitement active.
@@ -76,7 +84,10 @@ const firstTrackStreams = createFirstTrackStreamManager({
 		}
 		return resolveYoutubeStreamSource(track);
 	},
-	onPremiumDetected: (owner, track) => {
+		resolveSoundCloudFallback: track => config.soundcloudDownloadEnabled === true
+			? resolveSoundCloudTracksForSpotify(track, config)
+			: [],
+		onPremiumDetected: (owner, track) => {
 		recordPremiumAudit(owner?.userId, track);
 	},
 	logger,
@@ -343,7 +354,7 @@ async function recordAction(req, action, resourceType = "", resourceId = "", det
 const playlistAccess = createPlaylistAccess({ authEnabled: AUTH_ENABLED, store: youplayerStore });
 const { validateSessionTrack, removeSongFromSessionQueue, refreshSessionTracks } = registerPlaybackRoutes(app, {
 	config, store: youplayerStore, firstTrackStreams, playlistAccess, requireAuth: requireListener, recordAction, sendJsonError,
-	recordPremiumAudit
+	recordPremiumAudit, probeYoutubePremium: youtubePremiumProbe?.probe
 });
 registerSponsorBlockRoutes(app, { requireAuth: requireListener, validateSessionTrack, sendJsonError });
 registerYoutubeRoutes(app, { requireAuth: requireListener, sendJsonError, youtubeApiKey: API_KEY });
