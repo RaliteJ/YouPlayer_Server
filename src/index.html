@@ -2,12 +2,12 @@
 <html lang="fr">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#181818">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e0f13">
+  <title>YouPlayer</title>
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="YouPlayer">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <title>YouPlayer</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
@@ -17,17 +17,17 @@
 <div id="auth-screen" class="auth-screen">
   <form id="login-form" class="auth-panel">
     <h1>YouPlayer</h1>
-    <p>Connectez-vous pour acceder a vos playlists.</p>
+    <p>Connexion</p>
     <label>
-      Pseudo
-      <input type="text" id="login-pseudo" autocomplete="username" required>
+      Nom d'utilisateur
+      <input name="username" autocomplete="username" required minlength="3" maxlength="32">
     </label>
     <label>
       Mot de passe
-      <input type="password" id="login-password" autocomplete="current-password" required>
+      <input name="password" type="password" autocomplete="current-password" required>
     </label>
     <button type="submit" class="btn-primary">Connexion</button>
-    <p id="login-error" class="error-msg" style="display:none"></p>
+    <p id="auth-error" class="form-error" role="alert"></p>
   </form>
 </div>
 <div id="app-notice" class="app-notice" role="status" aria-live="polite" hidden></div>
