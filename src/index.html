@@ -11,13 +11,17 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=20261011-security">
+  <link rel="stylesheet" href="style.css">
 </head>
-<body class="auth-required">
-<div id="auth-screen" class="auth-screen">
+<body class="booting">
+<section id="auth" class="auth" hidden>
   <form id="login-form" class="auth-panel">
     <h1>YouPlayer</h1>
     <p>Connexion</p>
+    <p id="auth-hint" class="muted"></p>
+    <label id="auth-server-row" hidden>Nom du serveur
+        <input name="server_name" maxlength="60" value="Youplayer">
+    </label>
     <label>
       Nom d'utilisateur
       <input name="username" autocomplete="username" required minlength="3" maxlength="32">
@@ -29,7 +33,7 @@
     <button type="submit" class="btn-primary">Connexion</button>
     <p id="auth-error" class="form-error" role="alert"></p>
   </form>
-</div>
+ </section>
 <div id="app-notice" class="app-notice" role="status" aria-live="polite" hidden></div>
 <div class="sidebar">
     <div class="logo">YouPlayer</div>
@@ -583,6 +587,6 @@
   </dialog>
   </main>
 
-  <script src="app.js?v=20261012-playback-resume" type="module"></script>
+  <script src="app.js" type="module"></script>
 </body>
 </html>

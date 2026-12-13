@@ -782,3 +782,16 @@ document.addEventListener('DOMContentLoaded', () => {
     installAndroidPlayer(App);
     void App.init();
 });
+
+function fmtTime(sec) {
+  sec = Math.max(0, Math.floor(Number(sec) || 0));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  if (m >= 60) return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function cleanTrack(t) {
+  // Garde uniquement les champs du format commun (retire item_id, etc.).
+  const { key, title, artist, album, duration, artwork, local, ref } = t;
+  return { key, title, artist, album, duration, artwork, local, ref };
+}
