@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#181818">
+  <meta name="theme-color" content="#15131c">
+  <meta name="color-scheme" content="dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="YouPlayer">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -12,44 +13,47 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
   <link rel="stylesheet" href="style.css?v=20261011-security">
+  <link rel="stylesheet" href="ui-refresh.css?v=20261214-ui">
 </head>
 <body class="auth-required">
 <div id="auth-screen" class="auth-screen">
   <form id="login-form" class="auth-panel">
+    <div class="brand brand-auth" aria-hidden="true"><span class="brand-mark"></span></div>
     <h1>YouPlayer</h1>
-    <p>Connectez-vous pour acceder a vos playlists.</p>
+    <p>Connecte-toi pour retrouver tes playlists.</p>
     <label>
       Pseudo
-      <input type="text" id="login-pseudo" autocomplete="username" required>
+      <input type="text" id="login-pseudo" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
     </label>
     <label>
       Mot de passe
       <input type="password" id="login-password" autocomplete="current-password" required>
     </label>
     <button type="submit" class="btn-primary">Connexion</button>
-    <p id="login-error" class="error-msg" style="display:none"></p>
+    <p id="login-error" class="error-msg" role="alert" style="display:none"></p>
   </form>
 </div>
 <div id="app-notice" class="app-notice" role="status" aria-live="polite" hidden></div>
 <div class="sidebar">
-    <div class="logo">YouPlayer</div>
+    <div class="logo"><span class="brand-mark" aria-hidden="true"></span>YouPlayer</div>
     <div class="session-box">
-      <span id="session-user">Non connecte</span>
+      <span id="session-user">Non connecté</span>
       <button type="button" id="logout-button" class="btn-small">Se déconnecter</button>
     </div>
 
-    <nav class="menu">
-      <a href="#" data-view="accueil" class="nav-link active">Bibliothèque</a>
-      <a href="#" data-view="playlist" class="nav-link">Lecture en cours</a>
-      <a href="#" data-view="parametres" class="nav-link">Paramètres</a>
-      <a href="#" data-view="admin" class="nav-link nav-admin" hidden>Admin</a>
+    <nav class="menu" aria-label="Navigation principale">
+      <a href="#" data-view="accueil" class="nav-link active"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5v14M8 5v14"/><path d="m12.5 5.5 4 13.5"/><path d="M20 5v14"/></svg></span><span class="nav-label">Bibliothèque</span></a>
+      <a href="#" data-view="playlist" class="nav-link"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.5"/></svg></span><span class="nav-label">Lecture en cours</span></a>
+      <a href="#" data-view="parametres" class="nav-link"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></span><span class="nav-label">Paramètres</span></a>
+      <a href="#" data-view="admin" class="nav-link nav-admin" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6z"/></svg></span><span class="nav-label">Admin</span></a>
       </nav>
 
     <nav class="actions-add" aria-label="Ajouter de la musique">
-      <a href="#" data-view="add_youtube" class="nav-link btn-add" aria-label="Ajouter une musique YouTube">+ YouTube</a>
-      <a href="#" data-view="add_spotify" class="nav-link btn-add" aria-label="Ajouter une musique Spotify">+ Spotify</a>
-      <a href="#" data-view="add_soundcloud" class="nav-link btn-add" aria-label="Rechercher sur SoundCloud">SoundCloud</a>
-      <a href="#" data-view="add_local" class="nav-link btn-add" aria-label="Ajouter une musique locale">+ Mes fichiers</a>
+      <p class="nav-heading">Ajouter de la musique</p>
+      <a href="#" data-view="add_youtube" class="nav-link btn-add" aria-label="Ajouter une musique YouTube"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6v12M6 12h12"/></svg></span><span class="nav-label">YouTube</span></a>
+      <a href="#" data-view="add_spotify" class="nav-link btn-add" aria-label="Ajouter une musique Spotify"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6v12M6 12h12"/></svg></span><span class="nav-label">Spotify</span></a>
+      <a href="#" data-view="add_soundcloud" class="nav-link btn-add" aria-label="Rechercher sur SoundCloud"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.2-4.2"/></svg></span><span class="nav-label">SoundCloud</span></a>
+      <a href="#" data-view="add_local" class="nav-link btn-add" aria-label="Ajouter une musique locale"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l11-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg></span><span class="nav-label">Mes fichiers</span></a>
     </nav>
   </div>
 
@@ -170,7 +174,7 @@
 
       <section id="view-add_youtube" class="view">
         <header class="youtube-header">
-          <span class="youtube-eyebrow">DÉCOUVRIR · YOUTUBE</span>
+          <span class="youtube-eyebrow">Depuis YouTube</span>
           <h1>Trouve ton prochain morceau</h1>
           <p>Un titre, un artiste, une envie. Écoute et garde tes trouvailles dans tes playlists.</p>
           <form id="youtube-search-form" class="youtube-search" role="search">
@@ -194,7 +198,7 @@
 
       <section id="view-add_soundcloud" class="view">
         <header class="youtube-header">
-          <span class="youtube-eyebrow">DÉCOUVRIR · SOUNDCLOUD</span>
+          <span class="youtube-eyebrow">Depuis SoundCloud</span>
           <h1>SoundCloud</h1>
           <p>Recherche des morceaux et télécharge-les pour les lire dans YouPlayer.</p>
           <form id="soundcloud-search-form" class="youtube-search" role="search">
@@ -210,10 +214,15 @@
       </section>
 
       <section id="view-add_local" class="view">
-        <h2>Ajouter une Musique Locale</h2>
-        <p>Sélectionnez un fichier audio depuis votre appareil.</p>
+        <h1>Mes fichiers</h1>
+        <p class="muted">Ajoute un morceau depuis ton appareil : MP3, M4A, FLAC, WAV, OGG, AAC ou WebM.</p>
 
-        <div class="search-box">
+        <div class="search-box local-drop">
+          <label for="fileInput" class="local-drop-label">
+            <span class="local-drop-icon" aria-hidden="true">♫</span>
+            <strong>Choisir un fichier audio</strong>
+            <span class="muted">ou glisse-le ici</span>
+          </label>
           <input type="file" id="fileInput" class="file-input" accept="audio/*,.m4a,.mp3,.wav,.ogg,.oga,.flac,.aac,.webm">
         </div>
       </section>
@@ -232,7 +241,7 @@
           </label>
           <label class="setting-row">
             <input type="checkbox" id="controlled-playback" aria-describedby="controlled-playback-help">
-            <span>lecture controlé</span>
+            <span>Lecture contrôlée</span>
           </label>
           <p class="muted" id="controlled-playback-help">En choisissant un titre, continuer dans l'ordre de sa playlist puis revenir aux titres précédents, sans remettre le morceau en cours dans la file.</p>
           <label class="setting-row">
@@ -245,7 +254,7 @@
             <p class="muted">Le fichier JSON conserve les liens YouTube et Spotify, les artistes et l’ordre des titres. Les fichiers audio locaux ne sont pas inclus. L’import crée des copies avec un suffixe « import », sans remplacer tes playlists ni modifier la lecture en cours.</p>
             <button type="button" class="btn-small" id="playlist-export">Exporter mes playlists</button>
             <form id="playlist-import-form">
-              <label>Fichier de playlists YouPlayer (JSON, 5 Mo, 100 playlists et 10 000 titres maximum)
+              <label>Fichier de playlists YouPlayer (JSON, 5 Mo, 100 playlists et 10&nbsp;000 titres maximum)
                 <input id="playlist-import-file" type="file" accept=".json,application/json" required>
               </label>
               <button type="submit" class="btn-small">Importer le fichier</button>
@@ -272,8 +281,8 @@
           <section class="settings-panel spotify-connect-panel" id="spotify-settings-panel" data-spotify-browser-panel>
             <div class="spotify-connect-main">
               <span class="spotify-connect-kicker">Compte Spotify personnel</span>
-              <h2 data-spotify-browser-title>Verification de l'extension</h2>
-              <p data-spotify-browser-copy>La connexion passe par le WebPlayer. Le bearer Spotify reste dans l'extension et n'est pas envoye au serveur.</p>
+              <h2 data-spotify-browser-title>Vérification de l'extension</h2>
+              <p data-spotify-browser-copy>La connexion passe par le WebPlayer. Le jeton Spotify reste dans l'extension et n'est jamais envoyé au serveur.</p>
               <p class="muted" data-spotify-extension-install>Installe YouPlayer Spotify Bridge dans Firefox ou Chrome sur ordinateur, reviens sur cette page HTTPS puis utilise « Associer cet onglet YouPlayer » dans son popup. Seul cet hôte sera autorisé. Chrome Android ne prend pas en charge cette installation.</p>
               <details data-spotify-extension-install>
                 <summary>Installer sur Chrome gratuitement</summary>
@@ -288,7 +297,7 @@
               </details>
             </div>
             <div class="spotify-connect-state">
-              <span data-spotify-browser-status class="spotify-connect-status">Verification...</span>
+              <span data-spotify-browser-status class="spotify-connect-status">Vérification…</span>
               <span class="muted" data-spotify-extension-install>Extension facultative à installer séparément.</span>
               <a class="btn-primary" data-spotify-extension-install href="https://addons.mozilla.org/fr/firefox/addon/youplayer-spotify-bridge/" target="_blank" rel="noopener noreferrer">Ajouter à Firefox</a>
               <a class="btn-primary" data-spotify-extension-install href="/downloads/youplayer-spotify-bridge-chromium.zip" download>Télécharger pour Chrome (ZIP)</a>
@@ -350,16 +359,6 @@
             <button id="admin-integrations-check" type="button" class="btn-small">Vérifier les connexions</button>
             <p class="muted">Les contrôles sont lancés uniquement avec ce bouton et utilisent un peu de quota YouTube. OAuth vérifie les identifiants de l’application, pas une connexion personnelle.</p>
           </section>
-          <section class="admin-panel" aria-labelledby="admin-config-title">
-            <h2 id="admin-config-title">Configuration locale</h2>
-            <p class="muted">Les valeurs restent sur le serveur. Saisissez uniquement celles à remplacer ; les champs vides restent inchangés. Le redémarrage interrompt brièvement la lecture et un changement du secret de session déconnecte les utilisateurs.</p>
-            <p class="muted">Le pseudo et le mot de passe admin dans ce fichier servent à créer le premier compte. Pour modifier un compte existant, utilisez l’onglet Comptes.</p>
-            <form id="admin-config-form">
-              <div id="admin-config-fields"></div>
-              <button type="submit" class="btn-primary">Enregistrer et appliquer</button>
-            </form>
-            <p id="admin-config-status" role="status" aria-live="polite"></p>
-          </section>
         </div>
         <div id="admin-pane-accounts" class="admin-layout admin-tab-panel" role="tabpanel" aria-labelledby="admin-tab-accounts" tabindex="0" hidden>
           <form id="admin-create-user" class="admin-panel">
@@ -401,7 +400,7 @@
           <section class="admin-panel" aria-labelledby="admin-security-title">
             <h2 id="admin-security-title">Sécurité des dépendances</h2>
             <p>Les dépendances npm sont mises à jour et testées avec chaque version de YouPlayer.</p>
-            <p>Pour installer les correctifs disponibles, ouvrez Intégrations → Version du serveur. Aucune mise à jour n’est installée sans votre action.</p>
+            <p>Pour installer les correctifs disponibles, ouvrez l’onglet Mises à jour. Aucune mise à jour n’est installée sans votre action.</p>
           </section>
         </div>
       </section>
@@ -535,8 +534,8 @@
     </aside>
 
     <div id="playlist-modal" class="modal-overlay" style="display: none;">
-    <div class="modal-content">
-      <h3>Enregistrer la musique</h3>
+    <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="playlist-modal-title">
+      <h3 id="playlist-modal-title">Enregistrer la musique</h3>
       <div id="modal-local-metadata" class="modal-section modal-local-metadata" hidden>
         <label for="modal-local-title">Titre</label>
         <input id="modal-local-title" type="text" maxlength="200" autocomplete="off">
@@ -547,22 +546,22 @@
       </div>
 
       <div class="modal-section">
-        <label>Playlist existante :</label>
+        <label for="modal-playlist-select">Ajouter à une playlist existante</label>
         <select id="modal-playlist-select">
           <option value="">Chargement...</option>
         </select>
         <button id="btn-modal-add-existing" class="btn-add">Ajouter à celle-ci</button>
       </div>
 
-      <hr style="margin: 15px 0; border: 1px solid #333;">
+      <div class="modal-divider" role="separator"><span>ou</span></div>
 
       <div class="modal-section">
-        <label>Ou créer une nouvelle :</label>
+        <label for="modal-new-playlist">Créer une nouvelle playlist</label>
         <input type="text" id="modal-new-playlist" placeholder="Nom de la playlist...">
         <button id="btn-modal-create-add" class="btn-add">Créer & Ajouter</button>
       </div>
 
-      <button id="btn-modal-close" style="margin-top: 20px; background: none; color: white; border: 1px solid #666; padding: 10px; border-radius: 5px; cursor: pointer;">Annuler</button>
+      <button id="btn-modal-close" type="button" class="btn-small modal-close">Annuler</button>
     </div>
   </div>
 

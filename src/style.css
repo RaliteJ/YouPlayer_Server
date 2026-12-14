@@ -3211,7 +3211,6 @@ li:hover {
 .security-rebuild code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
 #admin-security-counts, #admin-release-latest { overflow-wrap: anywhere; }
 
-/* Secondary Spotify controls stay available without crowding search results. */
 .spotify-options summary {
   cursor: pointer;
   padding: 12px;
@@ -3228,3 +3227,4 @@ li:hover {
 #playlist-selection-form:not(.is-multi-select) .playlist-active-toggle,
 #playlist-selection-form:not(.is-multi-select) .playlist-submit-row,
 #playlist-selection-form:not(.is-multi-select) .playlist-shuffle-choice { display: none; }
+
