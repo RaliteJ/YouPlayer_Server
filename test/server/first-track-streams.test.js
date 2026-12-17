@@ -372,6 +372,61 @@ test('a positive watch probe starts the ordered SoundCloud sources before YouTub
 	manager.stopAll();
 });
 
+test('a remembered Spotify link starts the stream, and its failure triggers the real search without retrying it', async () => {
+	const remembered = "https://soundcloud.com/artist/remembered";
+	const searched = "https://soundcloud.com/artist/searched";
+	const invalidations = [];
+	const searches = [];
+	const records = [];
+	const cache = {
+		lookup: () => remembered,
+		invalidate: (id, url) => { invalidations.push(url); },
+		record: (id, url) => { records.push(url); }
+	};
+	const { manager, children } = createHarness(async () => "abcdefghijk", {
+		soundCloudResolutionCache: cache,
+		youtubePremiumProbe: { hasPositive: () => true, probe: () => assert.fail("no probe needed") },
+		resolveSoundCloudFallback(track) {
+			searches.push(track);
+			return [remembered, searched];
+		}
+	});
+	const owner = { sessionId: "session", userId: "listener" };
+	const track = {
+		type: "spotify", title: "T", artist: "A",
+		url: "https://open.spotify.com/track/5Ihque7DDcLN8vm3tc3HtB"
+	};
+	const stream = manager.createStream({ owner, track });
+	try {
+		await manager.openStream(stream.id, owner, new PassThrough());
+		// Le flux démarre sur le lien mémorisé, sans aucune recherche.
+		assert.equal(children[0].args.at(-1), remembered);
+		assert.equal(searches.length, 0, "cache-first: no search yet");
+
+		// Échec avant tout audio : entrée invalidée, puis la VRAIE recherche
+		// part (pas de YouTube prématuré, pas de failDownload).
+		closeDownloader(children[0].child, 1, "ERROR: unavailable");
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepEqual(invalidations, [remembered]);
+		assert.equal(searches.length, 1, "the real search runs after the remembered failure");
+		assert.equal(children[2].args.at(-1), searched, "the failed url is not retried");
+
+		// La recherche échoue à son tour : YouTube rapide seulement ensuite.
+		closeDownloader(children[2].child, 1);
+		await new Promise(resolve => setImmediate(resolve));
+		assert.deepEqual(invalidations, [remembered, searched],
+			"each failed SoundCloud url is invalidated before audio");
+		assert.equal(children[3].args.at(-1), "abcdefghijk");
+		assert.equal(children[3].args.includes("--extractor-args"), true, "fast YouTube client");
+
+		// Mise en cache validée seulement quand FFmpeg émet de l'audio : ici
+		// la lecture n'a jamais démarré, aucun enregistrement ne doit exister.
+		assert.deepEqual(records, [], "nothing cached without FFmpeg audio");
+		assert.equal(stream.state, FIRST_TRACK_STREAM_STATES.STARTING,
+			"the stream is still alive while YouTube is being tried");
+	} finally { manager.stopAll("test_cleanup"); }
+});
+
 test("a cold watch probe does not delay a stream or replace its source after audio starts", async () => {
 	const id = "abcdefghijk";
 	const watch = Promise.withResolvers();

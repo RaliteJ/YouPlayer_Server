@@ -1,6 +1,76 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSpotifyExplorer } from '../src/spotify-explorer.js';
+import { createSpotifyExplorer, mixTitlesSpotifyFirst, orderMixedByRelevance } from '../src/spotify-explorer.js';
+import { normalizeMusicText } from '../src/client-utils.js';
+
+test('mixed titles list Spotify first, then alternate YouTube/SoundCloud with Spotify winning duplicates', () => {
+	const spotifyNodes = [{ title: 'Duplicata' }, { title: 'Titre Spotify' }];
+	const mixed = mixTitlesSpotifyFirst(
+		spotifyNodes,
+		[
+			// YouTube : un doublon du titre Spotify, puis deux titres propres.
+			[{ title: 'Duplicata youtube' }, { title: 'Clip YouTube A' }, { title: 'Clip YouTube B' }],
+			// SoundCloud : un doublon, puis un titre propre.
+			[{ title: 'Duplicata  SoundCloud' }, { title: 'Reprise SoundCloud' }]
+		],
+		// Clé façon mixedTitleKey : normalisation texte (casse/espaces).
+		node => node.title.toLowerCase().replace(/\s+/g, ' ').replace(/(youtube|soundcloud)$/g, '').trim()
+	);
+	assert.deepEqual(mixed.map(node => node.title), [
+		'Duplicata',
+		'Titre Spotify',
+		'Clip YouTube A',
+		'Reprise SoundCloud',
+		'Clip YouTube B'
+	]);
+});
+
+test('relevance ordering surfaces the requested term (title or artist) before approximations, stably', () => {
+	// Recherche « 7darzh » : une page entière de résultats Spotify proches
+	// sans le mot demandé ne doit plus masquer le match SoundCloud.
+	const approximative = Array.from({ length: 12 }, (_, index) => ({
+		title: `Proche ${index}`, artist: 'Autre'
+	}));
+	const soundcloudMatch = { title: 'Sans le mot', artist: '7darzh Officiel' };
+	const candidates = [...approximative, soundcloudMatch]; // Spotify d'abord
+	const ordered = orderMixedByRelevance(candidates,
+		node => normalizeMusicText(`${node.title} ${node.artist}`).includes('7darzh'));
+	assert.equal(ordered[0], soundcloudMatch, 'the textual match comes first');
+	assert.deepEqual(ordered.slice(1), approximative, 'stable order kept at equal relevance; nothing dropped');
+});
+
+test('dedup runs after relevance: an off-topic homonym never masks the real match', () => {
+	const spotifyOffTopic = { title: 'Doublon', artist: 'Autre' };
+	const soundcloudReal = { title: 'Doublon', artist: '7darzh' };
+	const ordered = orderMixedByRelevance([spotifyOffTopic, soundcloudReal],
+		node => normalizeMusicText(`${node.title} ${node.artist}`).includes('7darzh'));
+	assert.equal(ordered[0], soundcloudReal);
+	const seen = new Set();
+	const kept = [];
+	for (const node of ordered) {
+		const key = normalizeMusicText(node.title);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		kept.push(node);
+	}
+	assert.deepEqual(kept, [soundcloudReal], 'the SoundCloud match wins the dedup');
+});
+
+test('at equal relevance, Spotify wins the dedup', () => {
+	const spotifyMatch = { title: 'Titre', artist: '7darzh' };
+	const soundcloudMatch = { title: 'Titre', artist: '7darzh' };
+	const ordered = orderMixedByRelevance([spotifyMatch, soundcloudMatch],
+		node => normalizeMusicText(`${node.title} ${node.artist}`).includes('7darzh'));
+	const seen = new Set();
+	const kept = [];
+	for (const node of ordered) {
+		const key = normalizeMusicText(node.title);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		kept.push(node);
+	}
+	assert.deepEqual(kept, [spotifyMatch]);
+});
 
 const tracks = (start, count) => Array.from({ length: count }, (_, index) => ({
 	track: { id: `track${start + index}`, name: `Titre ${start + index}`, artists: [] }

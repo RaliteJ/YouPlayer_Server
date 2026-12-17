@@ -102,13 +102,15 @@ export function registerSpotifyRoutes(app, {
 				try {
 					const token = await getSpotifyAnonymousToken(`playlist/${playlistId}`);
 					const page = await getSpotifyPlaylistTracksPage(token, playlistId, { offset: 0, limit: 50 });
+					const realMeta = page.meta || {};
+					const realImages = (realMeta.images || []).filter(image => image?.url);
 					data = {
 						id: playlistId,
-						name: page.name,
+						name: realMeta.name || page.name,
 						uri: `spotify:playlist:${playlistId}`,
-						images: [],
-						owner: { display_name: "" },
-						followers: { total: 0 },
+						images: realImages,
+						owner: realMeta.owner || { display_name: "" },
+						followers: realMeta.followers || { total: 0 },
 						external_urls: { spotify: `https://open.spotify.com/playlist/${playlistId}` },
 						tracks: {
 							items: page.items.map((track) => ({ track })),
@@ -118,6 +120,19 @@ export function registerSpotifyRoutes(app, {
 							next: page.next
 						}
 					};
+					// Complétion séparée, best effort : jamais les titres,
+					// l'offset ou le next de la page déjà servie.
+					if (!realImages.length || !realMeta.name) {
+						try {
+							const json = await getSpotifyPathfinderJson(`playlist/${playlistId}`, "playlistV2");
+							const completed = normalizePathfinderPlaylist(json.data.playlistV2);
+							if (completed.name && completed.name !== "spotify-playlist") data.name = completed.name;
+							if (completed.images?.length) data.images = completed.images;
+							if (completed.owner?.display_name) data.owner = completed.owner;
+						} catch (completionErr) {
+							logger.warn("Métadonnées playlist non complétées:", completionErr.message);
+						}
+					}
 				} catch (partnerErr) {
 					logger.warn("Lecture Spotify playlist anonyme échouée, fallback HTTP:", partnerErr.message);
 					try {

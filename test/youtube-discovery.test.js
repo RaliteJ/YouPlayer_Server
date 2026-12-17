@@ -51,7 +51,7 @@ test('the search payload always carries an explicit filter type', async () => {
 	assert.deepEqual(explicit.captured.map(request => request.body.type), ['playlist']);
 });
 
-test('channel cards open a validated external link and expose no play action', async () => {
+test('channel cards expose an internal profile entry and no play action', async () => {
 	elements = { 'query_yt': { value: 'Jul' } };
 	const channel = {
 		id: { kind: 'youtube#channel', channelId: CHANNEL_ID },
@@ -63,9 +63,8 @@ test('channel cards open a validated external link and expose no play action', a
 	const { view } = viewFor([channel]);
 	await view.searchYoutube();
 	assert.match(view.ytResults.innerHTML, /channel-result-card/);
-	assert.match(view.ytResults.innerHTML, new RegExp(`href="https://www\\.youtube\\.com/channel/${CHANNEL_ID}"`));
-	assert.match(view.ytResults.innerHTML, /rel="noopener noreferrer"/);
-	assert.match(view.ytResults.innerHTML, /Ouvrir la chaîne/);
+	assert.match(view.ytResults.innerHTML, /data-channel-profile=/);
+	assert.match(view.ytResults.innerHTML, /Voir le profil/);
 	assert.doesNotMatch(view.ytResults.innerHTML, /youtube-add|youtube-like|youtube-options|import-youtube-playlist/);
 });
 

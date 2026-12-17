@@ -2,6 +2,7 @@ import {
  spotifyPlaylistContentItems, spotifyPlaylistName, spotifyPlaylistTotal,
  pathfinderItemsToStoredTracks, pathfinderItemsToApiTracks
 } from './spotify-metadata.js';
+import { normalizePathfinderPlaylist } from './media-utils.js';
 
 const SPOTIFY_PLAYLIST_PAGE_SIZE = 100;
 const SPOTIFY_PLAYLIST_QUERY_HASH = "7982b11e21535cd2594badc40030b745671b61a1fa66766e569d45e6364f3422";
@@ -57,9 +58,13 @@ export async function getSpotifyPlaylistTracksPage(bearerToken, playlistId, {
 	const rawItems = spotifyPlaylistContentItems(json);
 	const total = spotifyPlaylistTotal(json, safeOffset + rawItems.length);
 	const nextOffset = safeOffset + rawItems.length;
+	// Métadonnées réelles de playlistV2 (nom, couverture, propriétaire) —
+	// jamais un remplacement des pages de titres.
+	const meta = normalizePathfinderPlaylist(json?.data?.playlistV2 || {});
 
 	return {
 		name: spotifyPlaylistName(json),
+		meta,
 		items: pathfinderItemsToApiTracks(rawItems),
 		storedTracks: pathfinderItemsToStoredTracks(rawItems),
 		total,

@@ -44,6 +44,64 @@ function harness(overrides = {}) {
 	} };
 }
 
+test('playlist action transmits real playlistV2 metadata and completes gaps separately', async () => {
+	const h = harness({
+		getSpotifyAnonymousToken: async () => 'synthetic-token',
+		getSpotifyPlaylistTracksPage: async (token, playlistId) => ({
+			name: 'spotify-playlist',
+			meta: { name: '', images: [], owner: {} },
+			items: [{ name: 'Titre', album: { name: 'Album', images: [{ url: 'https://i.scdn.co/cover.jpg' }] }, artists: [], duration_ms: 180000 }],
+			total: 124, limit: 50, offset: 0, fetched: 1, next: null
+		}),
+		getSpotifyPathfinderJson: async (route, key) => ({
+			data: { playlistV2: { name: 'Vraie playlist', coverArt: { sources: [{ url: 'https://i.scdn.co/playlist-cover.jpg' }] }, owner: { name: 'Propriétaire' }, content: { items: [], totalCount: 124 } } }
+		})
+	});
+	const res = await h.request({ action: 'playlist', id: '5Ihque7DDcLN8vm3tc3HtB' });
+	assert.equal(res.statusCode, 200);
+	const data = res.body.data;
+	assert.equal(data.name, 'Vraie playlist', 'real name wins over the generic fallback');
+	assert.deepEqual(data.images, [{ url: 'https://i.scdn.co/playlist-cover.jpg', height: null, width: null }]);
+	assert.equal(data.owner.display_name, 'Propriétaire');
+	assert.equal(data.tracks.items.length, 1);
+	assert.equal(data.tracks.total, 124);
+	assert.equal(data.tracks.next, null);
+});
+
+test('playlist action keeps tracks intact when the separate metadata completion fails', async () => {
+	const page = {
+		name: 'spotify-playlist', meta: { name: '', images: [], owner: {} },
+		items: [{ name: 'Titre', album: { name: 'Album', images: [] }, artists: [], duration_ms: 180000 }],
+		total: 5, limit: 50, offset: 0, fetched: 1, next: 5
+	};
+	const h = harness({
+		getSpotifyAnonymousToken: async () => 'synthetic-token',
+		getSpotifyPlaylistTracksPage: async () => page,
+		getSpotifyPathfinderJson: async () => { throw new Error('pathfinder down'); }
+	});
+	const res = await h.request({ action: 'playlist', id: '5Ihque7DDcLN8vm3tc3HtB' });
+	assert.equal(res.statusCode, 200);
+	assert.equal(res.body.data.name, 'spotify-playlist', 'the front label is decided client-side; server keeps its fallback');
+	assert.deepEqual(res.body.data.images, []);
+	assert.equal(res.body.data.tracks.next, 5, 'pagination untouched by the failed completion');
+});
+
+test('playlist action uses real page metadata without extra completion when present', async () => {
+	const h = harness({
+		getSpotifyAnonymousToken: async () => 'synthetic-token',
+		getSpotifyPlaylistTracksPage: async (token, playlistId, { offset }) => ({
+			name: 'Vraie playlist',
+			meta: { name: 'Vraie playlist', images: [{ url: 'https://i.scdn.co/cover.jpg' }], owner: { display_name: 'Propriétaire' } },
+			items: [], total: 124, limit: 50, offset, fetched: 0, next: null
+		}),
+		getSpotifyPathfinderJson: async () => { throw new Error('must not be called'); }
+	});
+	const res = await h.request({ action: 'playlist', id: 'syntheticplaylist1' });
+	assert.equal(res.statusCode, 200);
+	assert.equal(res.body.data.name, 'Vraie playlist');
+	assert.deepEqual(res.body.data.images, [{ url: 'https://i.scdn.co/cover.jpg' }]);
+});
+
 test('Spotify search uses the user catalog first and normalizes the query and pagination', async () => {
 	const data = { tracks: { items: [{ name: 'Synthetic' }] } };
 	const h = harness({ spotifySearchForUser: async (userId, query, options) => {

@@ -527,6 +527,7 @@ async confirmAddSong(playlistName) {
 	    },
 
     resetSoundCloudTab() {
+        this.resetUnifiedSearch();
         this.soundcloudSearchState = null;
         const input = document.getElementById('query_sc');
         const button = document.getElementById('btn-search-sc');
@@ -539,6 +540,72 @@ async confirmAddSong(playlistName) {
             results.replaceChildren();
             this.releaseTrackTitleScrolling(results);
         }
+    },
+
+    resetUnifiedSearch() {
+        // La liste mélangée est pilotée par l'explorateur Spotify ; ce state
+        // ne sert qu'à la garde compte/navigation des collectes externes.
+        this.unifiedSearchState = null;
+    },
+
+    // Collecte asynchrone pour la recherche principale mélangée : cartes DOM
+    // prêtes (mêmes producteurs que les vues dédiées), sans toucher au DOM
+    // des résultats. Aucun observateur de titre n'est laissé sur un
+    // conteneur temporaire. `sources` limite les services interrogés.
+    async collectExternalTracks(query, sources = null) {
+        const wanted = (provider) => !sources || sources.includes(provider);
+        if (!query || (this.authEnabled !== false && !this.currentUser) || this.currentUser?.role === 'admin') return null;
+        const youtubeWanted = wanted('youtube');
+        const soundcloudWanted = wanted('soundcloud');
+        if (!youtubeWanted && !soundcloudWanted) return null;
+        const state = { account: this.currentUser?.id, revision: this.accountRevision };
+        this.unifiedSearchState = state;
+        const isCurrent = () => this.unifiedSearchState === state
+            && this.currentUser?.id === state.account && this.accountRevision === state.revision;
+
+        const collect = async (label, build) => {
+            try {
+                return await build(isCurrent);
+            } catch {
+                return isCurrent() ? { cards: [], status: `${label} indisponible` } : null;
+            }
+        };
+
+        const [youtube, soundcloud] = await Promise.all([
+            youtubeWanted ? collect('YouTube', async (isCurrent) => {
+                const data = await this.apiFetch('/send_search_youtube', 'POST', { arg: query, type: 'video' });
+                if (!isCurrent()) return null;
+                if (!Array.isArray(data?.items)) throw new Error('youtube');
+                const temp = document.createElement('div');
+                this.renderYoutubeResults(data, temp);
+                // Les cartes portent leurs propres listeners ; l'observateur
+                // de titre du conteneur temporaire est relâché ici.
+                this.releaseTrackTitleScrolling(temp);
+                return { cards: [...temp.querySelectorAll('.video-card')], status: '' };
+            }) : Promise.resolve(null),
+            soundcloudWanted ? collect('SoundCloud', async (isCurrent) => {
+                if (query.length > 120) {
+                    return { cards: [], status: 'SoundCloud est limité à 120 caractères' };
+                }
+                const availability = await this.apiFetch('/soundcloud/status');
+                if (!isCurrent()) return null;
+                if (!availability) throw new Error('soundcloud');
+                if (availability.enabled !== true) {
+                    return { cards: [], status: 'SoundCloud non activé' };
+                }
+                const data = await this.apiFetch('/soundcloud/search', 'POST', { query });
+                if (!isCurrent()) return null;
+                if (!Array.isArray(data?.tracks)) throw new Error('soundcloud');
+                // La garde du clic ne porte que sur le compte : une carte reste
+                // jouable après un retour d'une autre vue ou d'une autre recherche.
+                const accountGuard = () => this.currentUser?.id === state.account
+                    && this.accountRevision === state.revision;
+                const cards = data.tracks.map(track => this.soundcloudTrackCard(track, availability, accountGuard)).filter(Boolean);
+                return { cards, status: '' };
+            }) : Promise.resolve(null)
+        ]);
+        if (!isCurrent()) return null;
+        return { youtube, soundcloud };
     },
 
     async openSoundCloudTab() {
@@ -619,7 +686,7 @@ async confirmAddSong(playlistName) {
         return wrapper;
     },
 
-    soundcloudTrackCard(track, state) {
+    soundcloudTrackCard(track, state, isCurrent = () => this.soundcloudSearchState === state) {
         if (typeof track?.url !== 'string' || typeof track.title !== 'string' || typeof track.artist !== 'string') return null;
         let url;
         try { url = new URL(track.url); } catch { return null; }
@@ -650,7 +717,7 @@ async confirmAddSong(playlistName) {
         // card itself carries the loading state and the re-click lock.
         let loading = false;
         const startDownload = async () => {
-            if (loading || this.soundcloudSearchState !== state) return;
+            if (loading || !isCurrent()) return;
             loading = true;
             card.classList.add('soundcloud-card-loading');
             try {
@@ -776,8 +843,10 @@ async confirmAddSong(playlistName) {
         const request = ++state.request;
         this.soundcloudSearchState = state;
         status.textContent = 'Chargement du profil SoundCloud…';
-        const header = document.createElement('div');
-        header.className = 'soundcloud-profile-header';
+        const header = document.createElement('section');
+        // Même présentation que les héros Spotify (couverture/copy/actions) :
+        // les données restent celles du profil public SoundCloud.
+        header.className = 'spotify-hero soundcloud-profile-header';
         const back = document.createElement('button');
         back.type = 'button';
         back.className = 'btn-small';
@@ -786,10 +855,28 @@ async confirmAddSong(playlistName) {
             this.resetSoundCloudTab();
             void this.openSoundCloudTab();
         };
+        const avatarSlot = this.soundcloudAvatarElement(null, { size: 'profile' });
+        avatarSlot.className = 'spotify-hero-cover soundcloud-profile-avatar';
         const profileTitle = document.createElement('h2');
         profileTitle.textContent = slug;
-        const avatarSlot = this.soundcloudAvatarElement(null, { size: 'profile' });
-        header.append(back, avatarSlot, profileTitle);
+        const profileMeta = document.createElement('div');
+        profileMeta.className = 'spotify-hero-meta';
+        const officialLink = document.createElement('a');
+        officialLink.className = 'btn-small';
+        officialLink.href = `https://soundcloud.com/${slug}`;
+        officialLink.target = '_blank';
+        officialLink.rel = 'noopener noreferrer';
+        officialLink.textContent = 'Ouvrir SoundCloud';
+        const heroCopy = document.createElement('div');
+        heroCopy.className = 'spotify-hero-copy';
+        heroCopy.append(
+            Object.assign(document.createElement('span'), { className: 'muted', textContent: 'Artiste · SoundCloud' }),
+            profileTitle,
+            profileMeta,
+            Object.assign(document.createElement('div'), { className: 'spotify-hero-actions' })
+        );
+        heroCopy.querySelector('.spotify-hero-actions').append(back, officialLink);
+        header.append(avatarSlot, heroCopy);
         results.replaceChildren(header);
         this.releaseTrackTitleScrolling(results);
         const [statusData, profileData] = await Promise.all([
@@ -808,8 +895,11 @@ async confirmAddSong(playlistName) {
             profileTitle.textContent = profileData.name.trim();
         }
         // The real profile photo replaces the loading placeholder, still with
-        // the same fallback if it is missing or fails to load.
-        avatarSlot.replaceWith(this.soundcloudAvatarElement(profileData.avatar, { size: 'profile' }));
+        // the same fallback if it is missing or fails to load. The hero cover
+        // classes ride along so the size matches the Spotify hero.
+        const realAvatar = this.soundcloudAvatarElement(profileData.avatar, { size: 'profile' });
+        realAvatar.classList.add('spotify-hero-cover', 'soundcloud-profile-avatar');
+        avatarSlot.replaceWith(realAvatar);
         const cards = [];
         for (const track of profileData.tracks) {
             const card = this.soundcloudTrackCard(track, state);
@@ -833,12 +923,16 @@ async confirmAddSong(playlistName) {
             return;
         }
 
+        this.renderYoutubeResults(data);
+    },
+
+    renderYoutubeResults(data, results = this.ytResults) {
         const channelIdPattern = /^UC[\w-]{22}$/;
         // Ignore null or incomplete entries once: both the rendering and the
         // card bindings below work on the verified source list only.
         const items = (Array.isArray(data?.items) ? data.items : [])
             .filter(item => item?.id && item?.snippet);
-        this.ytResults.innerHTML = items.map(item => {
+        results.innerHTML = items.map(item => {
             const kind = item.id?.kind;
             const isPlaylist = kind === 'youtube#playlist';
             const isChannel = kind === 'youtube#channel';
@@ -856,7 +950,7 @@ async confirmAddSong(playlistName) {
                         <img src="${this.escapeHtml(thumbnail)}" alt="" loading="lazy">
                         <span class="result-badge">Chaîne</span>
                         <div class="youtube-card-copy"><p>${title}</p><span class="youtube-channel">${this.escapeHtml(item.snippet.channelTitle || 'YouTube')}</span></div>
-                        <a class="btn-small youtube-channel-link" href="https://www.youtube.com/channel/${channelId}" target="_blank" rel="noopener noreferrer">Ouvrir la chaîne</a>
+                        <button type="button" class="btn-small youtube-channel-link" data-channel-profile="${this.escapeHtml(channelId)}" data-channel-title="${this.escapeHtml(item.snippet.title || item.snippet.channelTitle || 'YouTube')}" data-channel-thumb="${this.escapeHtml(thumbnail)}">Voir le profil</button>
                     </div>
                 `;
             }
@@ -871,7 +965,7 @@ async confirmAddSong(playlistName) {
             `;
         }).join('') || '<div class="youtube-empty"><h2>Aucun résultat</h2><p>Essaie un autre titre ou le nom de l’artiste.</p></div>';
 
-        this.ytResults.querySelectorAll('.video-card').forEach(card => {
+        results.querySelectorAll('.video-card').forEach(card => {
             if (card.dataset.kind !== 'video') return;
             const result = items.find(item => item.id.videoId === card.dataset.id);
             const song = {
@@ -899,10 +993,42 @@ async confirmAddSong(playlistName) {
                 void this.toggleDiscoveredTrackLike(song);
             };
             this.bindQueueSwipe(card, song);
+            // Artiste vidéo avec chaîne identifiée par l'API : le nom devient
+            // un bouton de profil interne (sans miniature vidéo en avatar).
+            const channelId = result?.snippet?.channelId;
+            if (channelId && /^UC[\w-]{22}$/.test(channelId)) {
+                const channel = card.querySelector('.youtube-channel');
+                if (channel && !channel.querySelector('[data-channel-profile]')) {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = 'channel-profile-link';
+                    button.dataset.channelProfile = channelId;
+                    button.dataset.channelTitle = result.snippet.channelTitle || '';
+                    button.textContent = result.snippet.channelTitle || 'Chaîne';
+                    channel.replaceChildren(button);
+                }
+            }
         });
-        this.applyTrackTitleScrolling(this.ytResults);
+        // Profil interne de chaîne : bouton sur les résultats Chaînes et sur
+        // l'artiste d'une vidéo quand l'API expose un channelId valide —
+        // jamais de devinette pour les résultats sans chaîne identifiée.
+        results.querySelectorAll('[data-channel-profile]').forEach(button => {
+            button.onclick = event => {
+                event.stopPropagation();
+                const fromDedicatedView = Boolean(button.closest('#results-yt'));
+                void this.openYoutubeChannelHero({
+                    channelId: button.dataset.channelProfile,
+                    title: button.dataset.channelTitle,
+                    thumbnail: button.dataset.channelThumb,
+                    returnTo: fromDedicatedView ? null : 'add_spotify',
+                    navigate: !fromDedicatedView
+                });
+            };
+        });
 
-        this.ytResults.querySelectorAll('.import-youtube-playlist').forEach(button => {
+        this.applyTrackTitleScrolling(results);
+
+        results.querySelectorAll('.import-youtube-playlist').forEach(button => {
             button.onclick = (e) => {
                 e.stopPropagation();
                 const card = e.currentTarget.closest('.video-card');
@@ -916,6 +1042,56 @@ async confirmAddSong(playlistName) {
 
     },
 
+
+    // Profil interne de chaîne YouTube : même présentation que les héros
+    // Spotify, avec les seules données réelles de la recherche (nom, vignette
+    // de CHAÎNE le cas échéant — jamais la miniature d'une vidéo). Le clic
+    // n'entraîne aucune lecture ; le retour ramène à la vue d'origine.
+    openYoutubeChannelHero({ channelId, title, thumbnail, returnTo = null, navigate = false }) {
+        const results = document.getElementById('results-yt');
+        if (!results || !channelId || !/^UC[\w-]{22}$/.test(channelId)) return;
+        if (navigate) this.loadView('add_youtube');
+        results.querySelector('.youtube-channel-hero')?.remove();
+        const hero = document.createElement('section');
+        hero.className = 'spotify-hero youtube-channel-hero';
+        const cover = document.createElement('div');
+        cover.className = 'spotify-hero-cover';
+        const channelImage = typeof thumbnail === 'string' && thumbnail.startsWith('https://') ? thumbnail : '';
+        if (channelImage) {
+            const image = document.createElement('img');
+            image.src = channelImage;
+            image.alt = title || '';
+            image.loading = 'lazy';
+            cover.append(image);
+        }
+        const copy = document.createElement('div');
+        copy.className = 'spotify-hero-copy';
+        const kicker = document.createElement('span');
+        kicker.className = 'muted';
+        kicker.textContent = 'Chaîne · YouTube';
+        const heading = document.createElement('h2');
+        heading.textContent = title || 'Chaîne YouTube';
+        const actions = document.createElement('div');
+        actions.className = 'spotify-hero-actions';
+        const back = document.createElement('button');
+        back.type = 'button';
+        back.className = 'btn-small';
+        back.textContent = '← Retour aux résultats';
+        back.onclick = () => {
+            hero.remove();
+            if (returnTo) this.loadView(returnTo);
+        };
+        const official = document.createElement('a');
+        official.className = 'btn-small';
+        official.href = `https://www.youtube.com/channel/${encodeURIComponent(channelId)}`;
+        official.target = '_blank';
+        official.rel = 'noopener noreferrer';
+        official.textContent = 'Ouvrir la chaîne';
+        actions.append(back, official);
+        copy.append(kicker, heading, actions);
+        hero.append(cover, copy);
+        results.prepend(hero);
+    },
 
     async uploadLocalFile(file) {
         const formData = new FormData();

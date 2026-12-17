@@ -320,6 +320,13 @@ export const playlistView = {
         container.querySelectorAll('.playlist-selection-item').forEach((item) => {
             item.classList.toggle('is-previewed', item.dataset.playlist === playlistName);
         });
+        // La barre latérale suit la même sélection (aria-current sur la rangée active).
+        document.querySelectorAll('[data-sidebar-playlist]').forEach((button) => {
+            const active = button.dataset.sidebarPlaylist === playlistName;
+            button.classList.toggle('is-current', active);
+            if (active) button.setAttribute('aria-current', 'true');
+            else button.removeAttribute('aria-current');
+        });
     },
 
     async openPlaylistPreview(playlist) {

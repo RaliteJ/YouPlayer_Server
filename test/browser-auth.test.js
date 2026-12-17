@@ -721,12 +721,15 @@ test('library shortcuts preserve filtered selection, pins and mobile layout; sle
 		await page.waitForSelector('.library-play[data-playlist="ete.json"]');
 		for (const width of [320, 390, 1280]) {
 			await page.setViewport({ width, height: 844 });
-			assert.equal(await page.$$eval('.actions-add a', links => links.filter(link => {
+			assert.deepEqual(await page.$$eval('nav.menu a', links => links.filter(link => {
 				const rect = link.getBoundingClientRect();
 				return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth
 					&& rect.top >= 0 && rect.bottom <= innerHeight
 					&& link.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
-			}).length), 4, `all music add buttons are visible and reachable at ${width}px`);
+			}).map(link => link.dataset.view).sort()), ['accueil', 'add_spotify', 'parametres', 'playlist'],
+				`the four main links are visible and reachable at ${width}px`);
+			assert.ok(await page.evaluate(() => ['view-accueil', 'view-add_spotify', 'view-playlist', 'view-parametres']
+				.every(id => Boolean(document.getElementById(id)))), `all main view targets exist at ${width}px`);
 			assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `no horizontal overflow at ${width}px`);
 			assert.ok(await page.$$eval('.library-row-actions button', (buttons) => buttons.every((button) => {
 				const rect = button.getBoundingClientRect();
@@ -1559,7 +1562,7 @@ test('admin account forms create a user and reset its password without exposing 
 				const visible = selector => Array.from(document.querySelectorAll(selector)).some(el => el.getBoundingClientRect().width > 0);
 				return {
 					admin: document.getElementById('view-admin').classList.contains('active'),
-					music: visible('.player-controls, .actions-add, [data-view="accueil"], [data-view="playlist"]'),
+					music: visible('.player-controls, [data-view="accueil"], [data-view="add_spotify"], [data-view="playlist"]'),
 					overflow: document.documentElement.scrollWidth > innerWidth,
 					spotify: document.getElementById('admin-spotify-status').textContent
 				};
@@ -1724,7 +1727,7 @@ test('playlist cards keep titles and actions on one compact row without horizont
 				const cardRect = card?.getBoundingClientRect();
 				const childRects = children.map((element) => element.getBoundingClientRect());
 				const centers = childRects.map((rect) => rect.top + rect.height / 2);
-				const actions = document.querySelector('.actions-add');
+				const menu = document.querySelector('nav.menu');
 				const player = document.querySelector('.player-controls');
 				player.classList.add('visible');
 
@@ -1738,7 +1741,7 @@ test('playlist cards keep titles and actions on one compact row without horizont
 					touchTargets: [...rowActions.querySelectorAll('button:not([hidden])')].every((button) => button.getBoundingClientRect().height >= 44),
 					pageHasHorizontalOverflow:
 						document.documentElement.scrollWidth > document.documentElement.clientWidth,
-					actionsHaveHorizontalOverflow: actions.scrollWidth > actions.clientWidth,
+					menuHasHorizontalOverflow: menu.scrollWidth > menu.clientWidth,
 					playerHasHorizontalOverflow: player.scrollWidth > player.clientWidth
 				};
 			});
@@ -1749,7 +1752,7 @@ test('playlist cards keep titles and actions on one compact row without horizont
 			assert.equal(layout.childrenContained, true, `${width}px card children must stay contained`);
 			assert.equal(layout.sameLine, true, `${width}px card controls must stay on one line`);
 			assert.equal(layout.pageHasHorizontalOverflow, false, `${width}px page must not overflow`);
-			assert.equal(layout.actionsHaveHorizontalOverflow, false, `${width}px actions must not overflow`);
+			assert.equal(layout.menuHasHorizontalOverflow, false, `${width}px main menu must not overflow`);
 			assert.equal(layout.playerHasHorizontalOverflow, false, `${width}px player must not overflow`);
 		}
 	} finally {

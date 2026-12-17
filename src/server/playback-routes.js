@@ -34,6 +34,7 @@ export function registerPlaybackRoutes(app, {
 	config, store, firstTrackStreams, playlistAccess, requireAuth, recordAction, sendJsonError,
 	recordPremiumAudit = () => {},
 	probeYoutubePremium,
+	soundCloudResolutionCache = null,
 	downloadSoundCloud = downloadSoundCloudTrack
 }) {
 	const MUSIQ_DIR = config.musiqDir;
@@ -42,13 +43,15 @@ export function registerPlaybackRoutes(app, {
 
 	// Public SoundCloud fallback for exhausted YouTube downloads: gated here
 	// by the explicit download flag, and by the search configuration inside
-	// the resolver itself (official credentials or web search).
+	// the resolver itself (official credentials or web search). The resolution
+	// cache rides along (Spotify → SoundCloud, permalinks publics validés).
 	const soundcloudFallback = {
 		downloadEnabled: config.soundcloudDownloadEnabled === true,
 		enabled: config.soundcloudEnabled === true,
 		clientId: config.soundcloudClientId || '',
 		clientSecret: config.soundcloudClientSecret || '',
-		webSearchEnabled: config.soundcloudWebSearchEnabled === true
+		webSearchEnabled: config.soundcloudWebSearchEnabled === true,
+		resolutionCache: soundCloudResolutionCache
 	};
 
 	app.post('/playback/unplayable', requireAuth, createRateLimit({ windowMs: 60_000, max: 60 }), async (req, res) => {

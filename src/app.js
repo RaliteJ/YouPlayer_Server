@@ -123,17 +123,23 @@ const App = {
         const authenticated = await this.refreshAuth();
         if (authenticated) {
             const redirectView = this.handleSpotifyRedirectNotice();
-            this.loadView(this.currentUser?.role === 'admin' ? 'admin' : redirectView || 'accueil');
+            const target = this.currentUser?.role === 'admin' ? 'admin' : redirectView || 'accueil';
+            this.loadView(target);
+            // Sidebar « Mes playlists » : si la session ne s'ouvre pas sur la
+            // bibliothèque, le chargement commun part d'ici — une seule fois,
+            // jamais pour l'admin, et sans doublon quand on arrive sur accueil
+            // (loadView charge déjà la bibliothèque dans ce cas).
+            if (target !== 'accueil' && target !== 'admin') this.fetchAvailablePlaylists();
         }
     },
 
     cacheDOM() {
-        this.authScreen = document.getElementById('auth-screen');
+        this.authScreen = document.getElementById('auth') || document.getElementById('auth-screen');
         this.appNotice = document.getElementById('app-notice');
         this.loginForm = document.getElementById('login-form');
-        this.loginPseudo = document.getElementById('login-pseudo') || document.getElementById('login-email');
-        this.loginPassword = document.getElementById('login-password');
-        this.loginError = document.getElementById('login-error');
+        this.loginPseudo = this.loginForm?.elements.namedItem('username') || document.getElementById('login-pseudo') || document.getElementById('login-email');
+        this.loginPassword = this.loginForm?.elements.namedItem('password') || document.getElementById('login-password');
+        this.loginError = document.getElementById('auth-error') || document.getElementById('login-error');
         this.spotifyLoginButton = document.getElementById('spotify-login-button');
         this.sessionUser = document.getElementById('session-user');
         this.logoutButton = document.getElementById('logout-button');
@@ -447,7 +453,10 @@ const App = {
                 likeButtonMarkup: (track) => this.likeButtonMarkup(track),
                 renderLikeButtons: () => this.renderLikeButtons(),
                 showNotice: (message, isError = false) => this.showNotice(message, isError),
-                getCurrentUser: () => this.currentUser
+                getCurrentUser: () => this.currentUser,
+                fetchExternalTracks: (query, sources) => this.collectExternalTracks(query, sources),
+                applyTitleScrolling: (container) => this.applyTrackTitleScrolling(container),
+                releaseTitleScrolling: (container) => this.releaseTrackTitleScrolling(container)
             });
             this.spotifyExplorer.init();
         }
@@ -645,7 +654,7 @@ const App = {
         document.body.classList.toggle('mobile-header-condensed', shouldCondense);
     },
 
-    loadView(viewName, { activateSpotify = true } = {}) {
+    loadView(viewName, { activateSpotify = true, refreshLibrary = true } = {}) {
         if (this.currentUser?.role === 'admin' && !['admin', 'parametres'].includes(viewName)) {
             viewName = 'admin';
         }
@@ -666,7 +675,7 @@ const App = {
         else this.resetSoundCloudTab();
 
         if (viewName === 'playlist') return this.fetchPlaylist();
-        if (viewName === 'accueil') this.fetchAvailablePlaylists();
+        if (viewName === 'accueil' && refreshLibrary) this.fetchAvailablePlaylists();
         if (viewName === 'admin') this.fetchAdminData();
         if (viewName === 'add_spotify' && activateSpotify) this.spotifyExplorer?.activate();
         if (viewName === 'parametres' && this.currentUser?.role !== 'admin') this.spotifyExplorer?.refreshConnection();

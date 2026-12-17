@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import { spawn } from "child_process";
 import { YOUTUBE_CHANNEL_MATCH_FILTER } from "./media-utils.js";
 import { canonicalSoundCloudTrackUrl } from "./soundcloud-download.js";
+import { spotifyTrackIdForSource } from "../client-utils.js";
 
 export const FIRST_TRACK_STREAM_STATES = Object.freeze({
 	STARTING: "starting",
@@ -29,6 +30,7 @@ export function createFirstTrackStreamManager({
 	resolveSoundCloudFallback,
 	youtubePremiumProbe,
 	onPremiumDetected,
+	soundCloudResolutionCache = null,
 	logger,
 	spawnProcess = spawn,
 	createId = randomUUID,
@@ -215,17 +217,34 @@ export function createFirstTrackStreamManager({
 		}
 		const canUsePremiumFallback = !record.track?.__sourceOverride
 			&& (record.track.type === "spotify" || record.track.type === "youtube");
+		// Mémoire Spotify → SoundCloud (ce seul sens) : identifiant strict
+		// du titre Spotify courant, null sinon.
+		const spotifyId = spotifyTrackIdForSource(record.track);
 		let sawPremium = false;
 		let triedSoundCloud = false;
 		const soundCloudUrls = new Set();
+		// Permalinks déjà essayés (cache + résultats de recherche) : jamais
+		// retentés dans ce flux, donc pas de boucle possible.
+		const triedSoundCloudUrls = new Set();
 		async function loadSoundCloudUrls() {
+			// Lien mémorisé d'abord : un permalink déjà validé joue sans
+			// nouvelle recherche ; la recherche ne part que si ce lien échoue
+			// (invalidation) — l'ordre initial YouTube reste inchangé.
+			if (spotifyId && soundCloudResolutionCache) {
+				const remembered = soundCloudResolutionCache.lookup(spotifyId);
+				if (remembered && !triedSoundCloudUrls.has(remembered)) {
+					soundCloudUrls.add(remembered);
+					return;
+				}
+			}
 			triedSoundCloud = true;
 			try {
 				const urls = await resolveSoundCloudFallback(record.track);
 				if (Array.isArray(urls)) {
 					for (const url of urls.slice(0, 2)) {
 						try {
-							soundCloudUrls.add(canonicalSoundCloudTrackUrl(url));
+							const canonical = canonicalSoundCloudTrackUrl(url);
+							if (!triedSoundCloudUrls.has(canonical)) soundCloudUrls.add(canonical);
 						} catch {
 							// Only public SoundCloud track permalinks reach yt-dlp.
 						}
@@ -262,6 +281,11 @@ export function createFirstTrackStreamManager({
 		let ytDlp;
 		let ffmpeg;
 		let startedWithSoundCloud = false;
+		// URL SoundCloud du process courant / de celle qui a émis l'audio :
+		// servent à l'invalidation (échec avant audio) et à la mise en cache
+		// (seulement quand FFmpeg émet réellement de l'audio).
+		let currentSoundCloudUrl = null;
+		let providedSoundCloudUrl = null;
 		function spawnDownloader(fast, soundCloudFallbackUrl = null) {
 			if (isSoundCloudTrack || soundCloudFallbackUrl) {
 				const child = spawnProcess(ytDlpCommand, [
@@ -301,10 +325,13 @@ export function createFirstTrackStreamManager({
 		function spawnNextSoundCloud() {
 			for (const url of soundCloudUrls) {
 				soundCloudUrls.delete(url);
+				triedSoundCloudUrls.add(url);
 				try {
-					return spawnDownloader(false, url);
+					const child = spawnDownloader(false, url);
+					currentSoundCloudUrl = url;
+					return child;
 				} catch {
-					// Try the next ordered candidate.
+					// Spawn impossible : URL marquée essayée, candidate suivante.
 				}
 			}
 			return null;
@@ -378,6 +405,12 @@ export function createFirstTrackStreamManager({
 					connectDownloader(ytDlp, false, true);
 					return;
 				}
+				// Lien mémorisé échoué avant audio et vraie recherche jamais
+				// lancée : la recherche SoundCloud passe AVANT YouTube.
+				if (startedWithSoundCloud && !triedSoundCloud && typeof resolveSoundCloudFallback === "function") {
+					void resolveAndTrySoundCloud(error);
+					return;
+				}
 				if (startedWithSoundCloud) {
 					startedWithSoundCloud = false;
 					try {
@@ -414,6 +447,11 @@ export function createFirstTrackStreamManager({
 				ytDlp = null;
 				child.stdout.unpipe(ffmpeg.stdin);
 				if (soundCloudFallback) {
+					// Un lien mémorisé qui échoue avant tout audio est invalidé ;
+					// les candidats habituels (recherche) restent disponibles.
+					if (!audioStarted() && spotifyId && soundCloudResolutionCache && currentSoundCloudUrl) {
+						try { soundCloudResolutionCache.invalidate(spotifyId, currentSoundCloudUrl); } catch { /* best effort */ }
+					}
 					tryNextSoundCloud(error);
 				} else if (fast && !audioStarted() && sawPremium
 						&& canUsePremiumFallback
@@ -439,7 +477,12 @@ export function createFirstTrackStreamManager({
 				}
 			}
 			child.stdout.once("data", () => {
-				if (child === ytDlp) anyData = true;
+				if (child === ytDlp) {
+					anyData = true;
+					// La source qui émet réellement est mémorisée ; la mise en
+					// cache ne sera validée qu'à l'émission audio de FFmpeg.
+					if (soundCloudFallback) providedSoundCloudUrl = currentSoundCloudUrl;
+				}
 			});
 			child.on("error", error => onFailure(error, false));
 			child.stdin?.on?.("error", () => {});
@@ -483,6 +526,11 @@ export function createFirstTrackStreamManager({
 				clearTimer(record.startTimer);
 				record.startTimer = null;
 				transition(record, FIRST_TRACK_STREAM_STATES.PLAYING, "audio_started");
+				// Mise en cache validée uniquement ici : FFmpeg émet de l'audio
+				// au client, donc le lien SoundCloud de secours est jouable.
+				if (providedSoundCloudUrl && spotifyId && soundCloudResolutionCache) {
+					try { soundCloudResolutionCache.record(spotifyId, providedSoundCloudUrl); } catch { /* best effort */ }
+				}
 			}
 		});
 
