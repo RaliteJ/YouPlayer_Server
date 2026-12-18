@@ -21,6 +21,7 @@ import { RedisStore } from "connect-redis";
 import { createClient as createRedisClient } from "redis";
 import { resolveYoutubeStreamSource } from './download.js';
 import { canonicalSoundCloudTrackUrl } from './soundcloud-download.js';
+import { createSoundCloudResolutionCache } from './soundcloud-resolution-cache.js';
 import { createFirstTrackStreamManager } from './first-track-streams.js';
 import { createYoutubePremiumProbe } from './youtube-premium/watch-probe.js';
 import { PLAYLISTS_DIR } from './playlist-files.js';
@@ -71,8 +72,12 @@ const youtubePremiumProbe = process.env.NODE_ENV !== 'test'
 	&& config.soundcloudDownloadEnabled === true && hasSoundCloudSearch
 	? createYoutubePremiumProbe()
 	: undefined;
+// Mémoire Spotify → SoundCloud : JSON borné voisin du stockage persistant,
+// best-effort, identifiants publics seulement (jamais store.json).
+const soundCloudResolutionCache = createSoundCloudResolutionCache();
 const firstTrackStreams = createFirstTrackStreamManager({
 	youtubePremiumProbe,
+	soundCloudResolutionCache,
 	resolveSource(track) {
 		// SoundCloud garde son permalink canonique nu: jamais de substitution
 		// YouTube. La configuration doit être explicitement active.
@@ -354,7 +359,8 @@ async function recordAction(req, action, resourceType = "", resourceId = "", det
 const playlistAccess = createPlaylistAccess({ authEnabled: AUTH_ENABLED, store: youplayerStore });
 const { validateSessionTrack, removeSongFromSessionQueue, refreshSessionTracks } = registerPlaybackRoutes(app, {
 	config, store: youplayerStore, firstTrackStreams, playlistAccess, requireAuth: requireListener, recordAction, sendJsonError,
-	recordPremiumAudit, probeYoutubePremium: youtubePremiumProbe?.probe
+	recordPremiumAudit, probeYoutubePremium: youtubePremiumProbe?.probe,
+	soundCloudResolutionCache
 });
 registerSponsorBlockRoutes(app, { requireAuth: requireListener, validateSessionTrack, sendJsonError });
 registerYoutubeRoutes(app, { requireAuth: requireListener, sendJsonError, youtubeApiKey: API_KEY });

@@ -14,5 +14,6 @@
 !server/install.test.js
 !server/host-archive.test.js
 !server/release-service.test.js
+!server/soundcloud-resolution-cache.test.js
 !fixtures/
 !fixtures/release.mjs

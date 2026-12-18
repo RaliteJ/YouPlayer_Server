@@ -34,6 +34,7 @@ export function registerPlaybackRoutes(app, {
 	config, store, firstTrackStreams, playlistAccess, requireAuth, recordAction, sendJsonError,
 	recordPremiumAudit = () => {},
 	probeYoutubePremium,
+	soundCloudResolutionCache = null,
 	downloadSoundCloud = downloadSoundCloudTrack
 }) {
 	const MUSIQ_DIR = config.musiqDir;
@@ -42,13 +43,15 @@ export function registerPlaybackRoutes(app, {
 
 	// Public SoundCloud fallback for exhausted YouTube downloads: gated here
 	// by the explicit download flag, and by the search configuration inside
-	// the resolver itself (official credentials or web search).
+	// the resolver itself (official credentials or web search). The resolution
+	// cache rides along (Spotify → SoundCloud, permalinks publics validés).
 	const soundcloudFallback = {
 		downloadEnabled: config.soundcloudDownloadEnabled === true,
 		enabled: config.soundcloudEnabled === true,
 		clientId: config.soundcloudClientId || '',
 		clientSecret: config.soundcloudClientSecret || '',
-		webSearchEnabled: config.soundcloudWebSearchEnabled === true
+		webSearchEnabled: config.soundcloudWebSearchEnabled === true,
+		resolutionCache: soundCloudResolutionCache
 	};
 
 	app.post('/playback/unplayable', requireAuth, createRateLimit({ windowMs: 60_000, max: 60 }), async (req, res) => {
@@ -147,6 +150,10 @@ export function registerPlaybackRoutes(app, {
 			start_position: record.startPosition,
 			status: record.state,
 			first_track_next_enabled: record.nextEnabled !== false,
+			// Durée totale confirmée du downloader : la barre reste stable
+			// dès le remplacement (seek).
+			...(Number.isFinite(record.durationSeconds) && record.durationSeconds > 0
+				? { duration_seconds: record.durationSeconds } : {}),
 			...playbackState(req)
 		};
 	}
@@ -771,6 +778,9 @@ export function registerPlaybackRoutes(app, {
 				if (transition?.reason === "ended") firstTrackStreams.finishStream(activeSpecialStream.id, "client_finished");
 	            else firstTrackStreams.stopStream(activeSpecialStream.id, "next");
 			}
+			// Un titre suivant change de morceau : la référence TTL de l'ancien
+			// flux n'est plus seekable, même sans flux actif.
+			firstTrackStreams.invalidateReference?.(req.sessionID);
 			if (Array.isArray(req.session.playlists) && req.session.playlists.length > 0) {
 				await refreshSessionTracks(req);
 			}
@@ -883,6 +893,8 @@ export function registerPlaybackRoutes(app, {
 				if (activeSpecialStream) {
 					firstTrackStreams.stopStream(activeSpecialStream.id, "prefetched_next");
 				}
+				// Transition préchargée : la référence TTL de l'ancien flux part.
+				firstTrackStreams.invalidateReference?.(req.sessionID);
 
 				const advancedTrackId = gestion_ecoute(req);
 				if (advancedTrackId !== expectedTrackId) {
@@ -907,17 +919,28 @@ export function registerPlaybackRoutes(app, {
 	});
 
 	app.get("/audio/:streamId/status", requireAuth, (req, res) => {
-		const stream = firstTrackStreams.getStream(req.params.streamId);
-		if (!stream) {
-			return res.status(404).json({ error: "Flux introuvable ou expiré" });
-		}
-		if (!firstTrackStreams.isOwner(stream, streamPrincipal(req))) {
+		// Flux actif : ownership strict (403 si un flux ACTIF existe et n'est
+		// pas à cet utilisateur) ; sinon la référence TTL d'un flux fini
+		// (durée seulement) via le helper séparé — /audio et /stop intacts.
+		const active = firstTrackStreams.getStream(req.params.streamId);
+		if (active && !firstTrackStreams.isOwner(active, streamPrincipal(req))) {
 			return res.status(403).json({ error: "Ce flux appartient à un autre utilisateur" });
 		}
-		res.json({ state: stream.state });
+		const status = firstTrackStreams.streamStatus(req.params.streamId, streamPrincipal(req));
+		if (!status) {
+			return res.status(404).json({ error: "Flux introuvable ou expiré" });
+		}
+		res.json({ state: status.state,
+			// Durée totale réelle du flux (extraite du vrai downloader,
+			// publiée à l'audio) — additive et seulement quand connue.
+			...(Number.isFinite(status.durationSeconds) && status.durationSeconds > 0
+				? { duration_seconds: status.durationSeconds } : {}) });
 	});
 
 	app.post("/audio/:streamId/stop", requireAuth, (req, res) => {
+		// Stop explicite sur une référence TTL finie (même id + owner) : la
+		// référence part — jamais celle d'un autre flux/id.
+		firstTrackStreams.stopFinishedStream?.(req.params.streamId, streamPrincipal(req));
 		const stream = firstTrackStreams.getStream(req.params.streamId);
 		if (!stream) {
 			return res.status(204).end();
@@ -934,6 +957,27 @@ export function registerPlaybackRoutes(app, {
 			firstTrackStreams.stopStream(stream.id, reason);
 		}
 		res.status(204).end();
+	});
+
+	app.post("/audio/:streamId/seek", requireAuth, async (req, res) => {
+		try {
+			// Aucun track/URL client : le serveur réutilise la source épinglée
+			// du flux (le downloader qui a émis l'audio). Position nombre
+			// strictement typé, bornée ; source confirmée obligatoire.
+			const position = req.body?.position;
+			if (typeof position !== "number" || !Number.isFinite(position)
+				|| position < 0 || position > 86400) {
+				throw new RequestValidationError('Position de seek invalide');
+			}
+			const playback = firstTrackStreams.seekStream(
+				req.params.streamId, streamPrincipal(req), position);
+			if (!playback) {
+				throw new RequestValidationError('Seek indisponible pour ce flux', 409);
+			}
+			res.json(specialStreamResponse(req, playback));
+		} catch (err) {
+			sendJsonError(res, err, 'Seek impossible', 400);
+		}
 	});
 
 	app.get("/audio/:streamId", requireAuth, async (req, res) => {

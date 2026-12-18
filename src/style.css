@@ -1,14 +1,14 @@
 /* --- Variables CSS pour faciliter les thèmes --- */
 :root {
-  --bg-main: #181818;
-  --bg-secondary: #202020;
-  --bg-hover: #282828;
-  --bg-active: #383838;
-  --accent: #ff0000;
-  --accent-hover: #cc0000;
-  --text-main: #ffffff;
-  --text-muted: #cccccc;
-  --success: #008000;
+  --bg-main: #0e0f13;
+  --bg-secondary: #15171d;
+  --bg-hover: #262a34;
+  --bg-active: #1d2028;
+  --accent: #8b5cf6;
+  --accent-hover: #7c4ddf;
+  --text-main: #f3f4f6;
+  --text-muted: #9aa1ad;
+  --success: #34d399;
 }
 
 * {
@@ -52,7 +52,8 @@ body.auth-required .main {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--bg-main);
+  background: radial-gradient(circle at 50% 0, rgba(139, 92, 246, .22), transparent 60%), var(--bg-main);
+  overflow: auto;
   padding: 20px;
 }
 
@@ -66,7 +67,7 @@ body.auth-required .main {
   flex-direction: column;
   gap: 14px;
   padding: 24px;
-  border-radius: 8px;
+  border-radius: 18px;
   background: var(--bg-secondary);
   border: 1px solid #333;
 }
@@ -182,12 +183,6 @@ body.auth-required .main {
 .menu a:hover, .menu a.active {
   background-color: var(--bg-hover);
   color: var(--accent);
-}
-
-.actions-add {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
 }
 
 /* --- Structure Principale --- */
@@ -735,13 +730,13 @@ li:hover {
 
 .spotify-search-form {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) repeat(3, auto);
   gap: 10px;
   flex: 1;
   min-width: 0;
 }
 
-.spotify-search-form input,
+.spotify-search-form input[type="search"],
 .spotify-search-filter,
 .spotify-quick-form input,
 .spotify-import-target select {
@@ -754,7 +749,7 @@ li:hover {
   outline: none;
 }
 
-.spotify-search-form input:focus,
+.spotify-search-form input[type="search"]:focus,
 .spotify-quick-form input:focus,
 .spotify-import-target select:focus {
   border-color: #1ed760;
@@ -768,7 +763,7 @@ li:hover {
 
 .spotify-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 280px;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
   gap: 16px;
   flex: 1;
   min-height: 0;
@@ -976,6 +971,77 @@ li:hover {
   border: 1px solid transparent;
 }
 
+/* Variante fiches artiste (YT/SC) : pas d'album ni de durée — actions en
+   dernière colonne ; cover carrée 46px comme la rangée Spotify. :is() donne
+   la spécificité d'un id : ces règles battent toujours les variantes mobiles
+   des cartes ordinaires (.video-card.track-card etc.) et ne sortent JAMAIS
+   des fiches (les résultats ordinaires gardent leurs grilles). */
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  min-height: 58px;
+  padding: 6px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid transparent;
+}
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card > img,
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card > .soundcloud-artwork,
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card > .soundcloud-artwork-placeholder {
+  width: 46px;
+  height: 46px;
+  max-height: none;
+  aspect-ratio: 1;
+  border-radius: 6px;
+  object-fit: cover;
+  background: var(--bg-active);
+}
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card .youtube-card-copy { padding: 0; }
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card .youtube-card-actions {
+  padding: 0;
+  grid-column: auto;
+  width: auto;
+  margin: 0;
+}
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card .import-youtube-playlist {
+  grid-column: auto;
+  width: auto;
+  margin: 0;
+}
+/* Titre : gabarit de rangée Spotify (reset marge/padding du titre carte). */
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 700;
+}
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card .youtube-channel {
+  margin-top: 2px;
+  font-size: 12px;
+}
+/* Survol rangé (pas de saut de carte) ; actions Spotify 36px au-delà du
+   mobile — 44px conservés sur mobile (3 actions SC = 144px, tiennent à 320px). */
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card:hover {
+  transform: none;
+  background: var(--bg-active);
+  border-color: #444;
+}
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card .youtube-card-actions .song-like,
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card .youtube-options {
+  width: 44px;
+  height: 44px;
+  font-size: 20px;
+}
+@media (min-width: 769px) {
+  :is(#results-sc.is-profile, .youtube-channel-cards) .video-card .youtube-card-actions .song-like,
+  :is(#results-sc.is-profile, .youtube-channel-cards) .video-card .youtube-options {
+    width: 36px;
+    height: 36px;
+  }
+}
+
 .spotify-track-actions {
   display: flex;
   gap: 4px;
@@ -1092,12 +1158,9 @@ li:hover {
   position: relative;
 }
 
-/* Cartes morceaux YouTube et SoundCloud : le même gabarit YouTube — visuel
-   16/9 en haut (.video-card img), titre/artiste dessous, actions ♡/⋯ en bas.
-   La carte SoundCloud n'est cliquable que si la lecture est possible. */
-.video-card.soundcloud-card {
-  cursor: default;
-}
+/* Carte SoundCloud jouable : affordance de clic (le curseur reste flèche
+   quand la lecture est désactivée — opt-in serveur respecté). */
+.video-card.soundcloud-card.soundcloud-card-clickable { cursor: pointer; }
 
 .soundcloud-card > .soundcloud-artwork,
 .soundcloud-card > .soundcloud-artwork-placeholder {
@@ -1198,14 +1261,6 @@ li:hover {
   justify-content: center;
   font-size: 12px;
   overflow: hidden;
-}
-
-.soundcloud-profile-header {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px;
-  flex-wrap: wrap;
 }
 
 .soundcloud-profile-header h2 {
@@ -2531,7 +2586,7 @@ li:hover {
   }
 
 
-  /* On passe d'un affichage gauche/droite à haut/bas */
+  /* Nav principale en bas : ordre flex (main puis sidebar), jamais fixe ni masquée. */
   body {
     display: flex;
     flex-direction: column;
@@ -2539,115 +2594,76 @@ li:hover {
     overflow: hidden;
   }
 
-  /* --- La Sidebar devient un Header --- */
+  .main {
+    min-height: 0;
+  }
+
   .sidebar {
-    width: 100% !important; /* CORRECTION 1 : Force la largeur sur mobile */
-    min-width: 0;
-    padding: clamp(4px, 1.5vw, 7px) var(--mobile-gutter);
-    flex-direction: column; /* Organise le logo, menu et boutons verticalement */
+    order: 1;
     flex-shrink: 0;
-    position: relative;
-    z-index: 20;
-    transition: padding 180ms ease;
-  }
-
-  .logo {
-    text-align: center; /* Centre le logo */
-    max-height: 28px;
-    margin-bottom: 2px;
-    font-size: clamp(17px, 4.5vw, 20px);
-  }
-
-  .session-box {
+    width: 100%;
+    min-width: 0;
+    display: flex;
     flex-direction: row;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--mobile-gap);
-    max-height: 44px;
-    padding-bottom: 4px;
-    margin-bottom: 4px;
+    gap: 2px;
+    padding: 4px 8px max(4px, env(safe-area-inset-bottom));
+    background: #0a0b0e;
+    border-top: 1px solid #262a34;
+    z-index: 20;
   }
 
-  #session-user {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  #logout-button {
-    width: auto;
-    flex: 0 0 auto;
+  .sidebar .logo {
+    display: none;
   }
 
   .menu {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+    display: flex;
+    flex: 1;
     width: 100%;
     overflow: visible;
-    gap: var(--mobile-gap);
-    padding-bottom: 2px;
+    gap: 2px;
+    padding-bottom: 0;
   }
 
   .menu a {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
     margin: 0;
     min-width: 0;
+    min-height: 44px;
     white-space: nowrap;
     text-align: center;
-    font-size: var(--mobile-text);
-    padding: 5px 3px;
+    font-size: 10.5px;
+    padding: 4px 2px;
+    border-radius: 999px;
+    /* Onglets inactifs atténués : la sélection reste évidente au premier regard. */
+    color: #9aa1ad;
   }
 
-  .actions-add {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    width: 100%;
-    overflow: visible;
-    gap: var(--mobile-gap);
-    max-height: 42px;
-    padding-bottom: 0;
-    margin-top: 2px;
+  .menu a:hover { background: transparent; }
+
+  .menu a.active {
+    /* Pilule discrète mais lisible (contraste AA sur #0a0b0e). */
+    background: rgba(139, 92, 246, .16);
+    color: #c4b5fd;
+    font-weight: 700;
   }
 
-  .actions-add .btn-add {
-    margin-top: 0;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    text-align: center;
-    font-size: clamp(11px, 3.2vw, 13px);
-    padding: 6px 3px;
-    white-space: nowrap;
+  .menu a:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
-  .logo,
-  .session-box,
-  .actions-add {
-    overflow: hidden;
-    opacity: 1;
-    transition:
-      max-height 180ms ease,
-      margin 180ms ease,
-      padding 180ms ease,
-      opacity 120ms ease;
-  }
-
-  body.mobile-header-condensed .sidebar {
-    padding-top: 2px;
-    padding-bottom: 2px;
-  }
-
-  body.mobile-header-condensed .logo,
-  body.mobile-header-condensed .session-box,
-  body.mobile-header-condensed .actions-add {
-    max-height: 0;
-    margin-top: 0;
-    margin-bottom: 0;
-    padding-top: 0;
-    padding-bottom: 0;
-    border-width: 0;
-    opacity: 0;
-    pointer-events: none;
+  .menu a svg {
+    width: 20px;
+    height: 20px;
+    fill: currentColor;
+    flex: none;
   }
 
   /* --- Ajustement du contenu principal --- */
@@ -2819,16 +2835,22 @@ li:hover {
     font-size: var(--mobile-text);
   }
 
-  /* --- Mini-lecteur compact --- */
+  /* --- Mini-lecteur compact : carte sombre arrondie au-dessus du menu --- */
   .player-controls {
     grid-template-columns: minmax(0, 1fr) max-content;
     grid-template-rows: 20px auto;
-    width: 100%;
+    width: calc(100% - 2 * var(--mobile-gutter));
     min-width: 0;
-    min-height: 66px;
-    padding: 2px var(--mobile-gutter) 5px;
+    min-height: 64px;
+    margin: 0 auto 4px;
+    padding: 4px 10px 6px;
     gap: 8px;
     row-gap: 3px;
+    /* Détaché de la nav par une carte flottante arrondie. */
+    border: 1px solid #262a34;
+    border-radius: 14px;
+    background: #0a0b0e;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .45);
   }
 
   .mini-player-progress {
@@ -2840,10 +2862,16 @@ li:hover {
     font-size: var(--mobile-text);
   }
 
+  /* Titres toujours tronqués proprement, même à 320px. */
+  .player-controls .player-track-copy {
+    min-width: 0;
+  }
+
   .player-artwork {
-    width: 50px;
-    height: 50px;
-    flex-basis: 50px;
+    width: 44px;
+    height: 44px;
+    flex-basis: 44px;
+    border-radius: 8px;
   }
 
   .mini-controls {
@@ -2966,6 +2994,10 @@ li:hover {
   margin: 16px 0 8px;
 }
 .library-toolbar label { display: grid; gap: 6px; min-width: 0; flex: 1 1 180px; }
+/* Champ bibliothèque (label + champ + croix) : mêmes propriétés que l'ancien
+   label ; le span interne reste pleine largeur. */
+.library-search-field { display: grid; gap: 6px; min-width: 0; flex: 1 1 180px; }
+.library-search-field .search-field-wrap { width: 100%; }
 .library-toolbar input, .library-toolbar select, .sleep-timer-controls select {
   box-sizing: border-box;
   width: 100%;
@@ -3001,7 +3033,7 @@ li:hover {
   #playlists-container { overflow: visible; }
   .playlist-preview-panel { border-left: 0; border-top: 1px solid #333; padding: 16px 0 0; }
   .library-toolbar { grid-template-columns: minmax(0, 1fr) auto; }
-  .library-toolbar label:first-child { grid-column: 1 / -1; }
+  .library-search-field { grid-column: 1 / -1; }
 }
 @media (max-width: 600px) {
   #playlists-container .playlist-selection-item { gap: 8px; padding: 8px; }
@@ -3013,7 +3045,7 @@ li:hover {
   #playlist-selection-form.is-multi-select .library-row-actions { width: 100%; }
   .library-toolbar > button { width: 100%; min-height: 44px; }
   .library-toolbar { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .library-toolbar label:first-child { grid-column: 1 / -1; }
+  .library-search-field { grid-column: 1 / -1; }
   .library-toolbar label { font-size: 0.85rem; }
 }
 
@@ -3228,3 +3260,267 @@ li:hover {
 #playlist-selection-form:not(.is-multi-select) .playlist-active-toggle,
 #playlist-selection-form:not(.is-multi-select) .playlist-submit-row,
 #playlist-selection-form:not(.is-multi-select) .playlist-shuffle-choice { display: none; }
+
+/* Design de la connexion de dufourtheo/main, sur le HTML de la branche. */
+.auth.auth-screen {
+  display: grid;
+  place-items: center;
+}
+
+.auth-card.auth-panel {
+  width: min(400px, 100%);
+  display: grid;
+  padding: 28px;
+}
+
+.auth-card h1 {
+  color: var(--text-main);
+  font-size: 22px;
+}
+
+
+/* La recherche principale aligne les titres comme dans les résultats Spotify. */
+.unified-track-list {
+  display: grid;
+  gap: 4px;
+}
+
+.unified-track-list .video-card {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px;
+}
+
+.unified-track-list .video-card > img,
+.unified-track-list .video-card > .soundcloud-artwork-placeholder {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+}
+
+.unified-track-list .video-card .youtube-card-copy {
+  min-width: 0;
+  padding: 0;
+}
+
+.music-search-settings a {
+  display: inline-block;
+  margin: 8px 8px 0 0;
+}
+
+/* --- Nav compacte façon prototype (palette violet/cyan conservée) --- */
+.menu a svg { width: 20px; height: 20px; fill: currentColor; flex: none; }
+
+@media (min-width: 769px) {
+  .sidebar { background: #0a0b0e; }
+  .main { min-width: 0; background: linear-gradient(180deg, rgba(139, 92, 246, .10), transparent 260px); }
+  .menu a { display: flex; align-items: center; gap: 10px; font-size: 14px; padding: 8px 10px; margin: 2px 0; }
+  .menu a.active { background: #1d2028; color: #f3f4f6; }
+}
+
+/* Champs de recherche ovales et lecteur sombre à bouton contrasté. */
+.main input[type="search"] { border-radius: 999px; padding-left: 16px; }
+.player-controls { background: #0a0b0e; border-top: 1px solid #262a34; }
+.mini-play-pause, .player-main-button { background: #f3f4f6; color: #000; border-radius: 50%; }
+
+/* Pastille source des résultats mélangés (recherche principale), en flux. */
+.source-badge {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  padding: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  text-indent: 200%;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.spotify-track-main .source-badge { margin-left: 8px; }
+.source-spotify { background: #1ed760; }
+.source-youtube { background: #ff4e45; }
+.source-soundcloud { background: #ff8a43; }
+/* Les cartes externes s'alignent sur les rangées Spotify dans la liste mélangée. */
+.unified-track-list .video-card {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px;
+}
+.unified-track-list .video-card > img,
+.unified-track-list .video-card > .soundcloud-artwork-placeholder {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+}
+.unified-track-list .video-card .youtube-card-copy { min-width: 0; padding: 0; }
+
+/* Sélecteur de sources : compact à côté du champ, vertical dans le menu. */
+.provider-details { position: relative; display: inline-block; }
+.provider-details summary { cursor: pointer; list-style: none; padding: 10px 14px; border-radius: 999px; border: 1px solid #333; }
+.provider-details summary::-webkit-details-marker { display: none; }
+.provider-details[open] summary, .provider-details summary:hover { background: var(--bg-hover); }
+.provider-fieldset {
+  position: absolute; right: 0; z-index: 40; margin-top: 6px; padding: 10px 12px;
+  display: grid; gap: 6px; border: 1px solid #333; border-radius: 10px;
+  background: var(--bg-secondary); min-width: 160px;
+}
+.provider-toggle { display: flex; align-items: center; gap: 8px; color: var(--text-main); font-size: 14px; }
+.provider-toggle input { width: auto; }
+.provider-toggle input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.summary-show-more, .show-more-titles {
+  display: block; margin: 8px auto; padding: 8px 14px; border-radius: 999px;
+  background: none; border: 1px solid #333; cursor: pointer; color: var(--text-muted);
+  font-size: 13px;
+}
+.show-more-titles:hover { background: var(--bg-hover); color: var(--text-main); }
+@media (max-width: 768px) {
+  .provider-details summary { padding: 8px 10px; }
+  .provider-fieldset { left: 0; right: auto; }
+}
+
+/* Le panneau détail ne réserve sa colonne que pour une vraie fiche visible. */
+.spotify-layout:has([data-spotify-detail][hidden]) { grid-template-columns: minmax(0, 1fr); }
+.spotify-detail-panel[hidden] { display: none; }
+
+/* Héros des profils internes (SoundCloud / YouTube) : mêmes classes que les
+   héros Spotify ; les avatars/profiles remplissent la couverture. */
+.soundcloud-profile-header,
+.youtube-channel-hero { grid-column: 1 / -1; }
+
+/* Profil SoundCloud : grille à une colonne pleine largeur (héros et section
+   Titres), comme une fiche Spotify ; l'en-tête de recherche (formulaire déjà
+   désactivé) s'efface pendant la fiche et revient au retour — tout est
+   piloté par la classe .is-profile. */
+#results-sc.is-profile { grid-template-columns: minmax(0, 1fr); }
+#view-add_soundcloud:has(#results-sc.is-profile) .youtube-header > *:not(#soundcloud-status) { display: none; }
+#view-add_soundcloud:has(#results-sc.is-profile) .youtube-header {
+  padding: 0;
+  margin-bottom: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+/* Statut vide masqué ; chargement/erreur/vide (texte réel) restent visibles. */
+#view-add_soundcloud:has(#results-sc.is-profile) #soundcloud-status:empty { display: none; }
+
+/* Artistes dérivés dans la recherche unifiée : avatar réel rond (YouTube) /
+   placeholder qui grandit (SoundCloud) ; la fiche chaîne peut s'ouvrir dans
+   le conteneur unifié — mêmes gardes que la vue dédiée. */
+.spotify-entity-card .youtube-artist-avatar {
+  width: min(100%, 96px);
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 50%;
+  background: var(--bg-active);
+}
+.spotify-entity-card .soundcloud-avatar-wrap {
+  display: flex;
+  width: min(100%, 96px);
+  aspect-ratio: 1;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 50%;
+}
+.spotify-entity-card .soundcloud-avatar-wrap img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+}
+.spotify-entity-card .soundcloud-avatar-placeholder { width: 100%; height: 100%; font-size: 22px; }
+.spotify-results.channel-profile-open:has(> .youtube-channel-hero) > *:not(.youtube-channel-hero) { display: none; }
+
+/* Fiche chaîne YouTube : la vue remplace les résultats de recherche
+   (conservés dans le DOM pour le retour) ; les titres de la chaîne vivent
+   dans la grille sous le héros. */
+.results-grid.channel-profile-open:has(> .youtube-channel-hero) > *:not(.youtube-channel-hero) { display: none; }
+.youtube-channel-hero .youtube-channel-tracks { grid-column: 1 / -1; margin-top: 6px; }
+
+/* Croix d'effacement des recherches : bouton discret dans le champ (type
+   button, jamais soumis), masqué quand le champ est vide. */
+.search-field-wrap { position: relative; display: flex; flex: 1 1 auto; min-width: 0; }
+/* Assez spécifique pour battre .spotify-search-form input[type=search],
+   .main input[type=search] et .youtube-search-field input (égalité puis
+   ordre du fichier : ce bloc est en fin de feuille). */
+.search-field-wrap > input[type="search"] { flex: 1 1 auto; width: 100%; min-width: 0; padding-right: 40px; }
+.search-field-wrap > input[type="text"] { flex: 1 1 auto; width: 100%; min-width: 0; padding-right: 40px; }
+#playlist-search { padding-right: 40px; }
+/* Croix fantôme impossible : masquée aussi quand le champ est vide (y compris
+   vidage programmatique sans événement) ; le × natif WebKit est retiré. */
+.search-field-wrap:has(input:placeholder-shown) .search-clear { display: none !important; }
+.search-field-wrap input[type="search"]::-webkit-search-cancel-button,
+.search-field-wrap input[type="search"]::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.search-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 4px;
+}
+.search-clear:hover, .search-clear:focus-visible { color: var(--text-main); }
+/* Champ bibliothèque : label + champ empilés (la croix est hors du label). */
+.library-search-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+
+/* Fiche chaîne ouverte dans la vue DÉDIÉE seulement : le gros header de
+   recherche s'efface quand la fiche est réellement présente (enfant
+   direct) ; le retour le rétablit. La recherche GÉNÉRALE garde toujours son
+   champ/filtres/Sources visibles (décision : pas de masquage unifié) ; les
+   pages dédiées restent accessibles via Paramètres > Recherches par service. */
+#view-add_youtube:has(#results-yt.channel-profile-open > .youtube-channel-hero) > .youtube-header { display: none; }
+.soundcloud-profile-header .spotify-hero-cover,
+.youtube-channel-hero .spotify-hero-cover { aspect-ratio: 1; flex: none; }
+.soundcloud-profile-header .spotify-hero-cover.soundcloud-avatar-wrap img,
+.soundcloud-profile-header .spotify-hero-cover.soundcloud-avatar-wrap .soundcloud-avatar-placeholder,
+.youtube-channel-hero .spotify-hero-cover img { width: 100%; height: 100%; object-fit: cover; }
+.youtube-channel-hero .spotify-hero-cover { background: var(--bg-hover); display: grid; place-items: center; }
+.youtube-channel-hero .spotify-hero-cover img[src=""] { display: none; }
+.channel-profile-link { background: none; border: 0; color: inherit; font: inherit; cursor: pointer; padding: 0; text-align: left; }
+.channel-profile-link:hover { color: var(--accent); text-decoration: underline; }
+
+/* Raccourci « Mes playlists » sous la nav (desktop seulement) : mêmes
+   données que la vue Bibliothèque, aucun appel réseau propre ; la nav cède
+   sa hauteur au scroll interne de la liste, la barre mobile reste intacte. */
+.sidebar-playlists { display: none; }
+@media (min-width: 769px) {
+  .sidebar .menu { flex-grow: 0; flex-shrink: 0; }
+  .sidebar-playlists {
+    display: block;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    border-top: 1px solid #333;
+    margin-top: 10px;
+    padding: 10px 2px 4px;
+  }
+}
+.sidebar-playlists-title { color: var(--text-muted); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; margin: 0 0 6px; padding-left: 6px; }
+.sidebar-playlists ul { display: grid; gap: 2px; padding: 0; margin: 0; overflow: visible; cursor: default; }
+.sidebar-playlists li { display: block; padding: 0; margin: 0; background: transparent; cursor: default; }
+.sidebar-playlists button {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 6px 8px; border: 0; border-radius: 8px; background: none;
+  color: var(--text-main); cursor: pointer; text-align: left;
+}
+.sidebar-playlists button:hover, .sidebar-playlists button:focus-visible { background: var(--bg-hover); }
+.sidebar-playlists .playlist-cover { width: 32px; height: 32px; border-radius: 4px; }
+.sidebar-playlists .sidebar-playlist-meta { display: grid; gap: 1px; min-width: 0; }
+.sidebar-playlists .sidebar-playlist-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.sidebar-playlists .sidebar-playlist-count { color: var(--text-muted); font-size: 11px; }
+.sidebar-playlists button.is-current { background: var(--bg-active); }
+.sidebar-playlists .sidebar-playlist-pin { margin-left: auto; color: #f5c518; flex: none; font-size: 12px; }
+body.management-only .sidebar-playlists { display: none !important; }

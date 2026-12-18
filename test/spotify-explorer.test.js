@@ -1,6 +1,157 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSpotifyExplorer } from '../src/spotify-explorer.js';
+import { createSpotifyExplorer, mixTitlesSpotifyFirst, orderMixedByRelevance, collectSoundCloudArtistEntries, collectYoutubeArtistEntries } from '../src/spotify-explorer.js';
+import { normalizeMusicText } from '../src/client-utils.js';
+
+test('mixed titles list Spotify first, then alternate YouTube/SoundCloud with Spotify winning duplicates', () => {
+	const spotifyNodes = [{ title: 'Duplicata' }, { title: 'Titre Spotify' }];
+	const mixed = mixTitlesSpotifyFirst(
+		spotifyNodes,
+		[
+			// YouTube : un doublon du titre Spotify, puis deux titres propres.
+			[{ title: 'Duplicata youtube' }, { title: 'Clip YouTube A' }, { title: 'Clip YouTube B' }],
+			// SoundCloud : un doublon, puis un titre propre.
+			[{ title: 'Duplicata  SoundCloud' }, { title: 'Reprise SoundCloud' }]
+		],
+		// Clé façon mixedTitleKey : normalisation texte (casse/espaces).
+		node => node.title.toLowerCase().replace(/\s+/g, ' ').replace(/(youtube|soundcloud)$/g, '').trim()
+	);
+	assert.deepEqual(mixed.map(node => node.title), [
+		'Duplicata',
+		'Titre Spotify',
+		'Clip YouTube A',
+		'Reprise SoundCloud',
+		'Clip YouTube B'
+	]);
+});
+
+test('relevance ordering surfaces the requested term (title or artist) before approximations, stably', () => {
+	// Recherche « 7darzh » : une page entière de résultats Spotify proches
+	// sans le mot demandé ne doit plus masquer le match SoundCloud.
+	const approximative = Array.from({ length: 12 }, (_, index) => ({
+		title: `Proche ${index}`, artist: 'Autre'
+	}));
+	const soundcloudMatch = { title: 'Sans le mot', artist: '7darzh Officiel' };
+	const candidates = [...approximative, soundcloudMatch]; // Spotify d'abord
+	const ordered = orderMixedByRelevance(candidates,
+		node => normalizeMusicText(`${node.title} ${node.artist}`).includes('7darzh'));
+	assert.equal(ordered[0], soundcloudMatch, 'the textual match comes first');
+	assert.deepEqual(ordered.slice(1), approximative, 'stable order kept at equal relevance; nothing dropped');
+});
+
+test('dedup runs after relevance: an off-topic homonym never masks the real match', () => {
+	const spotifyOffTopic = { title: 'Doublon', artist: 'Autre' };
+	const soundcloudReal = { title: 'Doublon', artist: '7darzh' };
+	const ordered = orderMixedByRelevance([spotifyOffTopic, soundcloudReal],
+		node => normalizeMusicText(`${node.title} ${node.artist}`).includes('7darzh'));
+	assert.equal(ordered[0], soundcloudReal);
+	const seen = new Set();
+	const kept = [];
+	for (const node of ordered) {
+		const key = normalizeMusicText(node.title);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		kept.push(node);
+	}
+	assert.deepEqual(kept, [soundcloudReal], 'the SoundCloud match wins the dedup');
+});
+
+test('at equal relevance, Spotify wins the dedup', () => {
+	const spotifyMatch = { title: 'Titre', artist: '7darzh' };
+	const soundcloudMatch = { title: 'Titre', artist: '7darzh' };
+	const ordered = orderMixedByRelevance([spotifyMatch, soundcloudMatch],
+		node => normalizeMusicText(`${node.title} ${node.artist}`).includes('7darzh'));
+	const seen = new Set();
+	const kept = [];
+	for (const node of ordered) {
+		const key = normalizeMusicText(node.title);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		kept.push(node);
+	}
+	assert.deepEqual(kept, [spotifyMatch]);
+});
+
+test('real textual matches drop approximations; no real match keeps the full fallback', () => {
+	const real = [{ title: '7darzh live' }, { title: 'remix 7darzh' }];
+	const approximations = Array.from({ length: 12 }, (_, index) => ({ title: `Proche ${index}` }));
+	const tokens = ['7darzh'];
+	const matches = node => normalizeMusicText(node.title).includes('7darzh');
+	// Même pipeline que mixExternalIntoTitles : tri, filtre réel avec repli,
+	// dédup.
+	const pipeline = nodes => {
+		const ordered = orderMixedByRelevance(nodes, matches);
+		const real = tokens.length ? ordered.filter(matches) : ordered;
+		const selected = real.length ? real : ordered;
+		const seen = new Set();
+		const mixed = [];
+		for (const node of selected) {
+			const key = node.title;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			mixed.push(node);
+		}
+		return mixed;
+	};
+	assert.deepEqual(pipeline([...real, ...approximations]).map(node => node.title),
+		['7darzh live', 'remix 7darzh'],
+		'approximations leave the list once a real match exists');
+	assert.equal(pipeline(approximations).length, 12,
+		'no real match falls back to the full ordered list');
+});
+
+test('YouTube artist entries derive from real channels, video fallback is account-only', () => {
+	const channel = { id: { kind: 'youtube#channel', channelId: 'UC' + 'a'.repeat(22) },
+		snippet: { title: 'DiGiDiX', thumbnails: { medium: { url: 'https://yt3.ggpht.com/avatar.jpg' } } } };
+	const videoCard = button => ({
+		querySelector: selector => selector === '[data-channel-profile]' ? button : null
+	});
+	const cards = [
+		channel,                                                     // photo réelle, premier gagne
+		{ id: { kind: 'youtube#channel', channelId: 'UC' + 'a'.repeat(22) },
+			snippet: { title: 'DiGiDiX', thumbnails: {} } },   // même chaîne → dédup
+		{ id: { kind: 'youtube#channel', channelId: 'NOTAVALIDCHANNEL' }, snippet: { title: 'Invalide' } }
+	].filter(Boolean);
+	const entries = collectYoutubeArtistEntries(cards, [
+		videoCard({ dataset: { channelProfile: 'UC' + 'b'.repeat(22), channelTitle: 'DiGiDiX' } })
+	], ['digidix']);
+	assert.deepEqual(entries, [{
+		channelId: 'UC' + 'a'.repeat(22), name: 'DiGiDiX', thumbnail: 'https://yt3.ggpht.com/avatar.jpg'
+	}], 'validated UC, real channel photo, dedup by UC');
+	// Sans résultat chaîne : repli vidéos — compte seul, jamais miniature vidéo.
+	const fallback = collectYoutubeArtistEntries([], [
+		videoCard({ dataset: { channelProfile: 'UC' + 'b'.repeat(22), channelTitle: 'DiGiDiX' } }),
+		videoCard({ dataset: { channelProfile: 'UC' + 'z'.repeat(22), channelTitle: 'Autre' } })
+	], ['digidix']);
+	assert.deepEqual(fallback, [{ channelId: 'UC' + 'b'.repeat(22), name: 'DiGiDiX', thumbnail: '' }]);
+	// Nom hors requête : rien.
+	assert.deepEqual(collectYoutubeArtistEntries([channel], [], ['introuvable']), []);
+});
+
+test('SoundCloud artist entries derive from name-matching cards only, deduplicated by profile slug', () => {
+	const button = (url, label) => ({ dataset: { soundcloudArtistUrl: url }, textContent: label });
+	const card = (buttons, artist) => ({
+		querySelectorAll: () => buttons,
+		querySelector: selector => ({
+			'.spotify-track-title, .track-title': { textContent: '7darzh' },
+			'.spotify-track-artist, .youtube-channel': { textContent: artist }
+		}[selector] || null)
+	});
+	const cards = [
+		card([button('https://soundcloud.com/7darzh/track-a', '7darzh')], '7darzh'),
+		card([button('https://soundcloud.com/7darzh/track-b', '7darzh')], '7darzh'),
+		card([button('https://soundcloud.com/other/track', 'Autre')], 'Autre'),
+		card([button('https://soundcloud.com/bad', '7darzh')], '7darzh')
+	];
+	const entries = collectSoundCloudArtistEntries(cards, ['7darzh']);
+	assert.deepEqual(entries.map(entry => entry.slug), ['7darzh'],
+		'name must count, invalid permalinks skipped, deduplicated by profile slug');
+	assert.deepEqual(collectSoundCloudArtistEntries(cards, []).map(entry => entry.slug),
+		['7darzh', 'other'], 'no query keeps every derived entry');
+	assert.deepEqual(collectSoundCloudArtistEntries(cards, ['7darzh'])[0], {
+		permalink: 'https://soundcloud.com/7darzh/track-a', slug: '7darzh', label: '7darzh'
+	});
+});
 
 const tracks = (start, count) => Array.from({ length: count }, (_, index) => ({
 	track: { id: `track${start + index}`, name: `Titre ${start + index}`, artists: [] }

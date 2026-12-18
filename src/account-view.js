@@ -312,6 +312,8 @@ export function createAccountView({ apiUrl: API_URL, fetchImpl = (...args) => fe
 
         showAuth(message = '') {
             this.spotifyExplorer?.reset();
+            // Aucun retour mobile ne doit rouvrir l'écran de connexion.
+            this.viewHistory = [];
             document.getElementById('playlist-import-form')?.reset();
             const transferMessage = document.getElementById('playlist-transfer-message');
             if (transferMessage) transferMessage.hidden = true;

@@ -1,3 +1,8 @@
+// Bande de bord gauche réservée au retour mobile (swipe arrière) : partagée
+// par le geste de retour (app) et la rangée de file (qui s'efface dans cette
+// bande sur mobile, le retour étant prioritaire).
+export const SWIPE_BACK_EDGE_PX = 40;
+
 export function bindQueueSwipe(row, trackId) {
     row.classList.add('queue-swipe-row');
     row.title = 'Glisser vers la droite pour lire ensuite';
@@ -17,6 +22,12 @@ export function bindQueueSwipe(row, trackId) {
     }, true);
     row.addEventListener('pointerdown', event => {
         if (!event.isPrimary || event.button !== 0 || event.target.closest('button, input, a')) return;
+        // Mobile, pointeur TACTILE seulement : un départ dans la bande de
+        // bord gauche appartient au geste de retour — la rangée ne démarre
+        // pas son propre swipe (souris/stylo : comportement inchangé).
+        if (event.pointerType === 'touch'
+            && typeof matchMedia === 'function' && matchMedia('(max-width: 768px)').matches
+            && event.clientX <= SWIPE_BACK_EDGE_PX) return;
         suppressClickUntil = 0;
         gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, distance: 0, dragging: false };
     });
