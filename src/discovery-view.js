@@ -529,6 +529,7 @@ async confirmAddSong(playlistName) {
     resetSoundCloudTab() {
         this.resetUnifiedSearch();
         this.soundcloudSearchState = null;
+        this.soundcloudProfileProvenance = null;
         const input = document.getElementById('query_sc');
         const button = document.getElementById('btn-search-sc');
         const status = document.getElementById('soundcloud-status');
@@ -537,6 +538,7 @@ async confirmAddSong(playlistName) {
         if (button) button.disabled = true;
         if (status) status.textContent = '';
         if (results) {
+            results.classList.remove('is-profile');
             results.replaceChildren();
             this.releaseTrackTitleScrolling(results);
         }
@@ -551,13 +553,17 @@ async confirmAddSong(playlistName) {
     // Collecte asynchrone pour la recherche principale mélangée : cartes DOM
     // prêtes (mêmes producteurs que les vues dédiées), sans toucher au DOM
     // des résultats. Aucun observateur de titre n'est laissé sur un
-    // conteneur temporaire. `sources` limite les services interrogés.
-    async collectExternalTracks(query, sources = null) {
+    // conteneur temporaire. `sources` limite les services interrogés ;
+    // `filter` choisit les requêtes YouTube (Titres = vidéo seul, Artistes =
+    // chaîne seule, Tout = les deux en parallèle indépendantes).
+    async collectExternalTracks(query, sources = null, filter = 'all') {
         const wanted = (provider) => !sources || sources.includes(provider);
         if (!query || (this.authEnabled !== false && !this.currentUser) || this.currentUser?.role === 'admin') return null;
         const youtubeWanted = wanted('youtube');
         const soundcloudWanted = wanted('soundcloud');
         if (!youtubeWanted && !soundcloudWanted) return null;
+        // Une recherche ferme la fiche de chaîne (réponse périmée ignorée).
+        this.closeYoutubeChannelProfile();
         const state = { account: this.currentUser?.id, revision: this.accountRevision };
         this.unifiedSearchState = state;
         const isCurrent = () => this.unifiedSearchState === state
@@ -573,15 +579,40 @@ async confirmAddSong(playlistName) {
 
         const [youtube, soundcloud] = await Promise.all([
             youtubeWanted ? collect('YouTube', async (isCurrent) => {
-                const data = await this.apiFetch('/send_search_youtube', 'POST', { arg: query, type: 'video' });
+                // « Tout » : deux requêtes parallèles indépendantes — chaque
+                // promesse porte son propre catch (échec -> null) ; une
+                // requête NON demandée reste undefined (elle ne compte
+                // JAMAIS comme une réussite). Cartes construites seulement
+                // si les items sont un tableau ; « indisponible » ne sort
+                // que si AUCUNE réponse demandée n'est valide (réussite
+                // partielle = silencieux).
+                const [videoData, channelData] = await Promise.all([
+                    filter !== 'artists'
+                        ? this.apiFetch('/send_search_youtube', 'POST', { arg: query, type: 'video' }).catch(() => null)
+                        : undefined,
+                    filter === 'all' || filter === 'artists'
+                        ? this.apiFetch('/send_search_youtube', 'POST', { arg: query, type: 'channel' }).catch(() => null)
+                        : undefined
+                ]);
                 if (!isCurrent()) return null;
-                if (!Array.isArray(data?.items)) throw new Error('youtube');
-                const temp = document.createElement('div');
-                this.renderYoutubeResults(data, temp);
-                // Les cartes portent leurs propres listeners ; l'observateur
-                // de titre du conteneur temporaire est relâché ici.
-                this.releaseTrackTitleScrolling(temp);
-                return { cards: [...temp.querySelectorAll('.video-card')], status: '' };
+                const videoOk = Array.isArray(videoData?.items);
+                const channelOk = Array.isArray(channelData?.items);
+                let cards = [];
+                if (videoOk) {
+                    const temp = document.createElement('div');
+                    this.renderYoutubeResults(videoData, temp);
+                    // Les cartes portent leurs propres listeners ; l'observateur
+                    // de titre du conteneur temporaire est relâché ici.
+                    this.releaseTrackTitleScrolling(temp);
+                    cards = [...temp.querySelectorAll('.video-card')];
+                }
+                return {
+                    cards,
+                    channels: channelOk
+                        ? channelData.items.filter(item => item?.id?.kind === 'youtube#channel')
+                        : [],
+                    status: videoOk || channelOk ? '' : 'YouTube indisponible'
+                };
             }) : Promise.resolve(null),
             soundcloudWanted ? collect('SoundCloud', async (isCurrent) => {
                 if (query.length > 120) {
@@ -601,7 +632,11 @@ async confirmAddSong(playlistName) {
                 const accountGuard = () => this.currentUser?.id === state.account
                     && this.accountRevision === state.revision;
                 const cards = data.tracks.map(track => this.soundcloudTrackCard(track, availability, accountGuard)).filter(Boolean);
-                return { cards, status: '' };
+                // Des titres existent mais la lecture est désactivée : le
+                // statut l'explique au lieu du silence (le compact de
+                // l'explorer l'affiche même avec des titres mélangés).
+                return { cards, status: availability.downloadEnabled === true
+                    ? '' : 'Lecture SoundCloud désactivée sur ce serveur.' };
             }) : Promise.resolve(null)
         ]);
         if (!isCurrent()) return null;
@@ -635,6 +670,19 @@ async confirmAddSong(playlistName) {
             || parsed.search || parsed.hash
             || !/(?:^|\.)sndcdn\.com$/i.test(parsed.hostname)) return null;
         return parsed.href;
+    },
+
+    // Photo réelle d'un profil SoundCloud via le GET existant : seule une
+    // URL média sndcdn validée ressort (jamais la pochette d'un titre) ;
+    // best effort — null sur toute indisponibilité.
+    async fetchSoundCloudArtistAvatar(slug) {
+        if (typeof slug !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(slug)) return null;
+        try {
+            const profile = await this.apiFetch(`/soundcloud/artist/${encodeURIComponent(slug)}`);
+            return this.soundcloudMediaUrl(profile?.avatar);
+        } catch {
+            return null;
+        }
     },
 
     // The track artwork of a result card is pure decoration: the title
@@ -730,6 +778,7 @@ async confirmAddSong(playlistName) {
         if (state?.downloadEnabled) {
             card.tabIndex = 0;
             card.setAttribute('aria-label', `Lire ${track.title}`);
+            card.classList.add('soundcloud-card-clickable');
             card.onclick = () => void startDownload();
             card.onkeydown = event => {
                 if (event.target !== card || !['Enter', ' '].includes(event.key)) return;
@@ -741,6 +790,22 @@ async confirmAddSong(playlistName) {
         // menu — adding to a playlist lives inside the menu now, like YouTube.
         const actions = document.createElement('div');
         actions.className = 'youtube-card-actions';
+        // Bouton explicite Lire (lecture disponible seulement) : réutilise
+        // exactement le même démarrage que le clic de carte — une seule
+        // enqueue possible via le verrou de la carte.
+        if (state?.downloadEnabled) {
+            const play = document.createElement('button');
+            play.type = 'button';
+            play.className = 'youtube-options soundcloud-play';
+            play.textContent = '▶';
+            play.setAttribute('aria-label', `Lire ${track.title}`);
+            play.title = `Lire ${track.title}`;
+            play.onclick = event => {
+                event.stopPropagation();
+                void startDownload();
+            };
+            actions.append(play);
+        }
         const likeWrap = document.createElement('span');
         likeWrap.innerHTML = this.likeButtonMarkup(song).replace('class="song-like"', 'class="song-like soundcloud-like"');
         const like = likeWrap.querySelector('button.song-like');
@@ -828,14 +893,19 @@ async confirmAddSong(playlistName) {
         }
         results.replaceChildren(...cards);
         this.applyTrackTitleScrolling(results);
-        status.textContent = cards.length ? '' : 'Aucun résultat SoundCloud.';
+        // Des titres existent mais la lecture est désactivée : l'explication
+        // s'affiche au lieu du silence ; erreurs et recherche préservées.
+        status.textContent = !cards.length ? 'Aucun résultat SoundCloud.'
+            : state.downloadEnabled ? '' : 'Lecture SoundCloud désactivée sur ce serveur.';
     },
 
-    async openSoundCloudArtistProfile(trackUrl) {
+    async openSoundCloudArtistProfile(trackUrl, { fromUnified = false } = {}) {
         const permalink = soundcloudTrackPermalink(trackUrl);
         const status = document.getElementById('soundcloud-status');
         const results = document.getElementById('results-sc');
         if (!permalink || !status || !results) return;
+        // Provenance (retour) : général → résultats unifiés ; dédié → onglet SC.
+        this.soundcloudProfileProvenance = fromUnified ? 'unified' : 'dedicated';
         const slug = new URL(permalink).pathname.split('/').filter(Boolean)[0];
         // Own state: any search or tab status render still in flight is
         // silently discarded, including the checks that opened this view.
@@ -850,8 +920,17 @@ async confirmAddSong(playlistName) {
         const back = document.createElement('button');
         back.type = 'button';
         back.className = 'btn-small';
-        back.textContent = '← Retour à la recherche';
+        back.dataset.profileBack = 'true';
+        back.textContent = fromUnified ? '← Retour aux résultats' : '← Retour à la recherche';
         back.onclick = () => {
+            if (fromUnified) {
+                // Retour aux résultats unifiés via le helper (pile consommée
+                // si la cible est déjà la dernière entrée, jamais rempilée) ;
+                // loadView repasse par resetSoundCloudTab, aucune lecture.
+                this.returnToView('add_spotify');
+                return;
+            }
+            results.classList.remove('is-profile');
             this.resetSoundCloudTab();
             void this.openSoundCloudTab();
         };
@@ -877,7 +956,18 @@ async confirmAddSong(playlistName) {
         );
         heroCopy.querySelector('.spotify-hero-actions').append(back, officialLink);
         header.append(avatarSlot, heroCopy);
+        // Même gabarit de section que l'explorer Spotify : les cartes partagent
+        // le rendu rangée commun (couverture carrée 46px, actions conservées).
+        const section = document.createElement('section');
+        section.className = 'spotify-section';
+        const sectionHead = document.createElement('div');
+        sectionHead.className = 'spotify-section-head';
+        sectionHead.append(Object.assign(document.createElement('h2'), { textContent: 'Titres' }));
+        const trackList = document.createElement('div');
+        trackList.className = 'spotify-track-list';
+        section.append(sectionHead, trackList);
         results.replaceChildren(header);
+        results.classList.add('is-profile');
         this.releaseTrackTitleScrolling(results);
         const [statusData, profileData] = await Promise.all([
             this.apiFetch('/soundcloud/status').catch(() => null),
@@ -900,24 +990,29 @@ async confirmAddSong(playlistName) {
         const realAvatar = this.soundcloudAvatarElement(profileData.avatar, { size: 'profile' });
         realAvatar.classList.add('spotify-hero-cover', 'soundcloud-profile-avatar');
         avatarSlot.replaceWith(realAvatar);
-        const cards = [];
         for (const track of profileData.tracks) {
             const card = this.soundcloudTrackCard(track, state);
-            if (card) cards.push(card);
+            if (card) trackList.append(card);
         }
-        results.replaceChildren(header, ...cards);
+        results.replaceChildren(header, section);
         this.applyTrackTitleScrolling(results);
-        status.textContent = cards.length ? '' : 'Aucun morceau public pour cet artiste.';
+        status.textContent = trackList.children.length ? '' : 'Aucun morceau public pour cet artiste.';
     },
 
     async searchYoutube() {
         const query = document.getElementById('query_yt').value.trim();
         if (!query) return;
+        // Une nouvelle recherche ferme la fiche de chaîne (réponse périmée ignorée).
+        this.closeYoutubeChannelProfile();
+        // Compteur de recherche : une croix d'effacement l'incrémente pour
+        // invalider la réponse en vol.
+        const searchSeq = this.youtubeSearchSeq = (this.youtubeSearchSeq || 0) + 1;
         const filter = document.getElementById('youtube-search-filter')?.value || 'all';
 
         this.releaseTrackTitleScrolling(this.ytResults);
         this.ytResults.innerHTML = '<p class="youtube-empty">Recherche en cours…</p>';
         const data = await this.apiFetch('/send_search_youtube', 'POST', { arg: query, type: filter });
+        if (searchSeq !== this.youtubeSearchSeq) return; // recherche effacée/obsolète
         if (!data) {
             this.ytResults.innerHTML = '<p class="youtube-empty">La recherche a échoué. Réessaie dans un instant.</p>';
             return;
@@ -1043,15 +1138,51 @@ async confirmAddSong(playlistName) {
     },
 
 
+    // Fermeture de toute fiche de chaîne (retour ou nouvelle recherche) :
+    // héros retiré ET classe de présentation retirée simultanément, dans les
+    // deux conteneurs possibles — jamais une classe résiduelle sans fiche
+    // (écran vide), jamais un héros orphelin ; observateurs libérés.
+    closeYoutubeChannelProfile() {
+        this.youtubeChannelProfile = null;
+        for (const container of [document.getElementById('results-yt'), document.querySelector('.spotify-results')]) {
+            if (!container) continue;
+            const hero = container.querySelector('.youtube-channel-hero');
+            if (hero) {
+                this.releaseTrackTitleScrolling(hero.querySelector('.youtube-channel-tracks'));
+                hero.remove();
+            }
+            container.classList.remove('channel-profile-open');
+        }
+    },
+
     // Profil interne de chaîne YouTube : même présentation que les héros
     // Spotify, avec les seules données réelles de la recherche (nom, vignette
     // de CHAÎNE le cas échéant — jamais la miniature d'une vidéo). Le clic
-    // n'entraîne aucune lecture ; le retour ramène à la vue d'origine.
-    openYoutubeChannelHero({ channelId, title, thumbnail, returnTo = null, navigate = false }) {
-        const results = document.getElementById('results-yt');
+    // n'entraîne aucune lecture ; le retour ramène à la vue d'origine. Un
+    // `container` explicite cible la recherche unifiée (retour = résultats
+    // unifiés, gardes compte/révision) au lieu de la vue dédiée.
+    openYoutubeChannelHero({ channelId, title, thumbnail, returnTo = null, navigate = false, container = null }) {
+        const results = container || document.getElementById('results-yt');
         if (!results || !channelId || !/^UC[\w-]{22}$/.test(channelId)) return;
         if (navigate) this.loadView('add_youtube');
         results.querySelector('.youtube-channel-hero')?.remove();
+        // Garde de profil : une réponse périmée (retour, nouvelle recherche,
+        // autre profil, autre compte/révision ou vue quittée) est ignorée ;
+        // les anciens résultats restent dans le DOM, simplement masqués
+        // pendant la fiche.
+        const profile = {
+            id: channelId,
+            account: this.currentUser?.id,
+            revision: this.accountRevision
+        };
+        this.youtubeChannelProfile = profile;
+        const isCurrent = () => this.youtubeChannelProfile === profile
+            && this.currentUser?.id === profile.account
+            && this.accountRevision === profile.revision
+            // Vue dédiée seulement : dans la recherche unifiée, le conteneur
+            // explicite est déjà la garde de vue.
+            && (container !== null || document.getElementById('view-add_youtube')?.classList.contains('active'));
+        results.classList.add('channel-profile-open');
         const hero = document.createElement('section');
         hero.className = 'spotify-hero youtube-channel-hero';
         const cover = document.createElement('div');
@@ -1071,15 +1202,21 @@ async confirmAddSong(playlistName) {
         kicker.textContent = 'Chaîne · YouTube';
         const heading = document.createElement('h2');
         heading.textContent = title || 'Chaîne YouTube';
+        const meta = document.createElement('div');
+        meta.className = 'spotify-hero-meta';
+        meta.hidden = true;
         const actions = document.createElement('div');
         actions.className = 'spotify-hero-actions';
         const back = document.createElement('button');
         back.type = 'button';
         back.className = 'btn-small';
+        back.dataset.profileBack = 'true';
         back.textContent = '← Retour aux résultats';
         back.onclick = () => {
-            hero.remove();
-            if (returnTo) this.loadView(returnTo);
+            this.closeYoutubeChannelProfile();
+            // Retour sans jamais faire grossir la pile (consommée si la cible
+            // est déjà la dernière entrée).
+            if (returnTo) this.returnToView(returnTo);
         };
         const official = document.createElement('a');
         official.className = 'btn-small';
@@ -1088,9 +1225,90 @@ async confirmAddSong(playlistName) {
         official.rel = 'noopener noreferrer';
         official.textContent = 'Ouvrir la chaîne';
         actions.append(back, official);
-        copy.append(kicker, heading, actions);
-        hero.append(cover, copy);
+        copy.append(kicker, heading, meta, actions);
+        // Logo réel de la chaîne : la couverture est mise à jour en réception
+        // (jamais une miniature vidéo) ; une image cassée retombe sur le
+        // fond neutre du placeholder.
+        const applyChannelAvatar = url => {
+            cover.replaceChildren();
+            if (typeof url !== 'string' || !url) return;
+            const image = document.createElement('img');
+            image.src = url;
+            image.alt = heading.textContent || '';
+            image.loading = 'lazy';
+            image.onerror = () => cover.replaceChildren();
+            cover.append(image);
+        };
+        applyChannelAvatar(typeof thumbnail === 'string' && thumbnail.startsWith('https://') ? thumbnail : '');
+        // Sections type vue artiste Spotify : « Titres populaires » seulement
+        // quand un top réel existe, « Vidéos récentes » toujours (repli clairement
+        // libellé) ; cartes converties en rangées compactes par le CSS du profil.
+        const sectionHeader = text => {
+            const head = document.createElement('div');
+            head.className = 'spotify-section-head';
+            head.append(Object.assign(document.createElement('h2'), { textContent: text }));
+            return head;
+        };
+        const sectionCards = () => {
+            const cards = document.createElement('div');
+            cards.className = 'spotify-track-list youtube-channel-cards';
+            return cards;
+        };
+        const tracksArea = document.createElement('div');
+        tracksArea.className = 'youtube-channel-tracks';
+        const topSection = document.createElement('section');
+        topSection.className = 'spotify-section';
+        const topHeading = sectionHeader('Titres populaires');
+        const topCards = sectionCards();
+        topSection.append(topHeading, topCards);
+        topSection.hidden = true;
+        const recentSection = document.createElement('section');
+        recentSection.className = 'spotify-section';
+        const recentHeading = sectionHeader('Vidéos récentes');
+        const recentCards = sectionCards();
+        recentSection.append(recentHeading, recentCards);
+        const status = document.createElement('p');
+        status.className = 'muted youtube-channel-status';
+        status.textContent = 'Chargement des vidéos de la chaîne…';
+        tracksArea.append(status, topSection, recentSection);
+        hero.append(cover, copy, tracksArea);
         results.prepend(hero);
+        this.apiFetch('/send_search_youtube', 'POST', { channelId }).then(data => {
+            if (!isCurrent()) return;
+            // Jamais un rendu dans une fiche détachée (retour ou réécriture).
+            if (hero.parentNode !== results) return;
+            // apiFetch renvoie null sur échec HTTP : l'échec borné s'affiche,
+            // jamais un rendu de données invalides.
+            if (!Array.isArray(data?.items)) {
+                status.textContent = 'Vidéos de la chaîne indisponibles.';
+                return;
+            }
+            const channel = data.channel || {};
+            if (channel.name) heading.textContent = channel.name;
+            if (channel.subscribers) {
+                meta.textContent = channel.subscribers;
+                meta.hidden = false;
+            }
+            if (channel.avatar) applyChannelAvatar(channel.avatar);
+            status.remove();
+            // Recherche de secours : l'étiquette ne promet pas la récence —
+            // le h2 du gabarit Spotify est préservé (label d'origine sinon).
+            if (data.searchFallback) recentHeading.querySelector('h2').textContent = 'Vidéos de la chaîne';
+            const topItems = Array.isArray(data.topItems) && data.topItems.length ? data.topItems : null;
+            if (topItems) {
+                topSection.hidden = false;
+                this.renderYoutubeResults({ items: topItems }, topCards);
+            }
+            if (data.items.length === 0) {
+                // Chaîne connue mais aucune vidéo confirmée : message clair.
+                recentCards.innerHTML = '<p class="youtube-empty">Aucune vidéo trouvée pour cette chaîne.</p>';
+            } else {
+                this.renderYoutubeResults({ items: data.items }, recentCards);
+            }
+        }).catch(() => {
+            if (!isCurrent()) return;
+            status.textContent = 'Vidéos de la chaîne indisponibles.';
+        });
     },
 
     async uploadLocalFile(file) {

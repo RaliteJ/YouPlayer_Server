@@ -25,7 +25,7 @@ function harness({ apiKey = 'synthetic-key', fetchImpl } = {}) {
 			res.status(error.statusCode || status).json({ error: error.message || fallback });
 		}
 	});
-	return async (arg, type) => {
+	const request = async (arg, type) => {
 		const res = {
 			statusCode: 200,
 			status(code) { this.statusCode = code; return this; },
@@ -36,6 +36,18 @@ function harness({ apiKey = 'synthetic-key', fetchImpl } = {}) {
 		await handler({ body }, res);
 		return res;
 	};
+	// Variante corps libre (fiche chaîne : body.channelId).
+	request.raw = async body => {
+		const res = {
+			statusCode: 200,
+			status(code) { this.statusCode = code; return this; },
+			send(payload) { this.body = payload; return this; },
+			json(payload) { this.body = payload; return this; }
+		};
+		await handler({ body }, res);
+		return res;
+	};
+	return request;
 }
 
 test('YouTube search without a key serves the guest fallback and still refuses an empty query', async () => {
@@ -162,6 +174,322 @@ test('without a key the guest session bootstraps once and answers the four filte
 		assert.equal(payload.context.client.visitorData, 'CgtzaW50aGV0aWMh');
 		assert.equal(payload.query, 'Daft Punk');
 	}
+});
+
+test('guest video results expose the validated channel id from either byline source, never an invented one', async () => {
+	const valid = { videoRenderer: { videoId: 'abcdefghijk',
+		title: { runs: [{ text: 'Daft Punk - One More Time' }] },
+		ownerText: { runs: [{ text: 'Daft Punk',
+			navigationEndpoint: { browseEndpoint: { browseId: 'UC' + 'a'.repeat(22) } } }] } } };
+	const ownerTextWithoutEndpoint = { videoRenderer: { videoId: 'bcdefghijkl',
+		title: { runs: [{ text: 'Titre deux' }] },
+		ownerText: { runs: [{ text: 'Chaîne sans endpoint' }] },
+		longBylineText: { runs: [{ text: 'Chaîne sans endpoint',
+			navigationEndpoint: { browseEndpoint: { browseId: 'UC' + 'b'.repeat(22) } } }] } } };
+	const invalidId = { videoRenderer: { videoId: 'cdefghijklm',
+		title: { runs: [{ text: 'Titre trois' }] },
+		ownerText: { runs: [{ text: 'Chaîne invalide',
+			navigationEndpoint: { browseEndpoint: { browseId: 'NOTAVALIDCHANNELID' } } }] } } };
+	const noMetadata = { videoRenderer: { videoId: 'defghijklmn',
+		title: { runs: [{ text: 'Titre quatre' }] } } };
+	const { request } = guestFixture({ responses: {
+		all: innertubePage([valid, ownerTextWithoutEndpoint, invalidId, noMetadata])
+	} });
+	const res = await request('Synthetic');
+	assert.equal(res.statusCode, 200);
+	const items = Object.fromEntries(res.body.items.map(item => [item.id.videoId, item.snippet]));
+	assert.equal(items['abcdefghijk'].channelId, 'UC' + 'a'.repeat(22));
+	// ownerText porte le texte mais pas l'endpoint : la source suivante est testée.
+	assert.equal(items['bcdefghijkl'].channelId, 'UC' + 'b'.repeat(22));
+	assert.equal(items['bcdefghijkl'].channelTitle, 'Chaîne sans endpoint');
+	assert.equal('channelId' in items['cdefghijklm'], false, 'non-UC browseId never surfaces');
+	assert.equal('channelId' in items['defghijklmn'], false, 'no byline, no channel id');
+});
+
+test('channel videos: guest page parse (bounded, ordered, deduplicated) and strict channel id', async () => {
+	const video = (videoId, title, channel, views) => ({ videoRenderer: {
+		videoId, title: { runs: [{ text: title }] },
+		...(channel ? { ownerText: { runs: [{ text: channel }] } } : {}),
+		...(views ? { viewCountText: { simpleText: views } } : {}),
+		thumbnail: { thumbnails: [{ url: 'https://i.ytimg.com/vi/x/mqdefault.jpg' }] }
+	} });
+	const channelId = 'UC' + 'c'.repeat(22);
+	const page = '<html><head><script>ytcfg.set(\'EMERGENCY_BASE_URL\', "/");</script></head>'
+		+ '<body><script>window.ytInitialData = ' + JSON.stringify({
+			header: { pageHeaderRenderer: {
+				pageTitle: 'Vraie chaîne',
+				content: { pageHeaderViewModel: {
+					image: { decoratedAvatarViewModel: { avatar: { avatarViewModel: { image: { sources: [
+						{ url: 'http://insecure.example/x.jpg', width: 88 },
+						{ url: 'https://yt3.ggpht.com/modern-avatar.jpg', width: 160 }
+					] } } } } },
+					metadata: { contentMetadataViewModel: { metadataRows: [
+						{ metadataParts: [{ text: { content: 'youtube.com' } }] },
+						{ metadataParts: [{ text: { content: '1,23 M subscribers' } }] }
+					] } }
+				} } } },
+			contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { content: { richGridRenderer: { contents: [
+				{ richItemRenderer: { content: video('abcdefghijk', 'Première vidéo', 'Chaîne', '100 views') } },
+				{ richItemRenderer: { content: video('lmnopqrstuv', 'Seconde vidéo', null, '5 000 views') } },
+				// Doublon et bruit (non-vidéo) : ignorés.
+				{ richItemRenderer: { content: video('abcdefghijk', 'Première vidéo', 'Chaîne', '100 views') } },
+				{ richItemRenderer: { content: { messageRenderer: { text: 'noise' } } } }
+			] } } } }] } } }) + ';</script></body></html>';
+	const guest = harness({ apiKey: '', fetchImpl: async (url, init) => {
+		const href = typeof url === 'string' ? url : url.href;
+		assert.equal(href, `https://www.youtube.com/channel/${channelId}/videos?hl=en`);
+		assert.equal(init?.credentials, 'omit', 'page publique sans cookies');
+		assert.equal(init?.redirect, 'error');
+		return new Response(page, { status: 200, headers: { 'content-type': 'text/html' } });
+	} });
+	const guestRes = await guest.raw({ channelId });
+	assert.equal(guestRes.statusCode, 200);
+	assert.deepEqual(guestRes.body.items.map(item => item.id.videoId), ['abcdefghijk', 'lmnopqrstuv'],
+		'response order, deduplicated, noise ignored');
+	// Vidéo sans byline : nom réel de la chaîne (métadonnées de la page) et
+	// identifiant validé de CETTE chaîne propagés.
+	const bylineless = guestRes.body.items.find(item => item.id.videoId === 'lmnopqrstuv');
+	assert.equal(bylineless.snippet.channelTitle, 'Vraie chaîne');
+	assert.equal(bylineless.snippet.channelId, channelId);
+	assert.equal(bylineless.snippet.thumbnails.default.url, 'https://i.ytimg.com/vi/x/mqdefault.jpg');
+	// Logo réel : forme moderne du header, hôte YouTube validé — jamais une
+	// miniature vidéo.
+	assert.equal(guestRes.body.channel.avatar, 'https://yt3.ggpht.com/modern-avatar.jpg');
+	assert.equal(guestRes.body.channel.name, 'Vraie chaîne');
+	assert.equal(guestRes.body.channel.subscribers, '1,23 M subscribers');
+	// Top sans clé : seulement quand chaque compte de vues est réel.
+	assert.deepEqual(guestRes.body.topItems.map(item => item.id.videoId), ['lmnopqrstuv', 'abcdefghijk'],
+		'real view counts reorder the top, items are clean copies');
+	assert.equal('0' in guestRes.body.topItems[0], false, 'internal view-count field stripped');
+	// Identifiant strict : 400 sans aucun fetch (fetchImpl ci-dessous jetterait).
+	const invalid = await harness({ apiKey: '' }).raw({ channelId: 'PLnotachannel' });
+	assert.equal(invalid.statusCode, 400);
+	const missing = await harness({ apiKey: '' }).raw({});
+	assert.equal(missing.statusCode, 400);
+});
+
+test('channel guest fallback: no real view counts means no top, legacy avatar only', async () => {
+	const video = videoId => ({ videoRenderer: {
+		videoId, title: { runs: [{ text: `Vidéo ${videoId}` }] },
+		thumbnail: { thumbnails: [{ url: 'https://i.ytimg.com/vi/x/mqdefault.jpg' }] }
+	} });
+	const channelId = 'UC' + 'e'.repeat(22);
+	const page = '<html><head></head><body><script>window.ytInitialData = ' + JSON.stringify({
+		header: { c4TabbedHeaderRenderer: {
+			avatar: { thumbnails: [{ url: 'https://insecure.example/logo.jpg' }, { url: 'https://yt3.ggpht.com/legacy.jpg' }] }
+		} },
+		microformat: { microformatDataRenderer: { title: 'Chaîne legacy',
+			thumbnail: { thumbnails: [{ url: 'https://yt3.googleusercontent.com/micro.jpg' }] } } },
+		contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { content: { richGridRenderer: { contents: [
+			{ richItemRenderer: { content: video('abcdefghijk') } }
+		] } } } }] } }
+	}) + ';</script></body></html>';
+	const guest = harness({ apiKey: '', fetchImpl: async url =>
+		new Response(page, { status: 200, headers: { 'content-type': 'text/html' } }) });
+	const res = await guest.raw({ channelId });
+	assert.equal(res.statusCode, 200);
+	// Avatar héritage : l'hôte invalide est rejeté, le suivant valide gagne.
+	assert.equal(res.body.channel.avatar, 'https://yt3.ggpht.com/legacy.jpg');
+	assert.equal(res.body.channel.subscribers, '', 'no invented subscriber text');
+	// Un seul compte de vues réel exploitable → aucun top fabriqué.
+	assert.equal('topItems' in res.body, false, 'no top without exploitable view counts');
+});
+
+test('channel videos with a key search the channel via the Data API', async () => {
+	const requests = [];
+	const request = harness({ fetchImpl: async url => {
+		requests.push(String(url));
+		return new Response(JSON.stringify({ items: [{
+			id: { kind: 'youtube#video', videoId: 'vidapi' },
+			snippet: { title: 'Vidéo API', channelId: 'UC' + 'd'.repeat(22) }
+		}] }), { status: 200 });
+	} });
+	const res = await request.raw({ channelId: 'UC' + 'd'.repeat(22) });
+	assert.equal(res.statusCode, 200);
+	assert.equal(res.body.items[0].snippet.title, 'Vidéo API');
+	assert.match(requests[0], /search\?.*channelId=UC/);
+	assert.match(requests[0], /type=video/);
+	assert.match(requests[0], /order=date/);
+	assert.match(requests[0], /maxResults=20/);
+});
+
+// Repli 429 : une seule fabrique qui sert l'officiel (429 configurable par
+// endpoint) ET les pages visiteurs — jamais de clé utilisateur côté visiteur.
+function fourHundredTwentyNineFixture({ videoStatus = 429, playlistStatus = 429, channelStatus = 429 } = {}) {
+	const officialCalls = [];
+	const guestCalls = [];
+	const page = resultsPageHtml();
+	const videoRenderer = { videoRenderer: { videoId: 'abcdefghijk',
+		title: { runs: [{ text: 'Vidéo invitée' }] },
+		ownerText: { runs: [{ text: 'Chaîne invitée' }] } } };
+	const playlistLockup = { lockupViewModel: { contentType: 'LOCKUP_CONTENT_TYPE_PLAYLIST', contentId: 'PLinvited01',
+		metadata: { lockupMetadataViewModel: { title: { content: 'Playlist invitée' },
+			metadata: { contentMetadataViewModel: { metadataRows: [] } } } } } };
+	const channelPage = '<html><head></head><body><script>window.ytInitialData = ' + JSON.stringify({
+		header: { pageHeaderRenderer: { pageTitle: 'Chaîne invitée' } },
+		contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { content: { richGridRenderer: { contents: [
+			{ richItemRenderer: { content: { videoRenderer: { videoId: 'lmnopqrstuv',
+				title: { runs: [{ text: 'Vidéo chaîne' }] } } } } }
+		] } } } }] } } }) + ';</script></body></html>';
+	const fetchImpl = async (url, init) => {
+		const href = typeof url === 'string' ? url : url.href;
+		if (href.startsWith('https://www.googleapis.com/')) {
+			officialCalls.push(href);
+			const status = href.includes('type=video') && href.includes('order=viewCount') ? channelStatus
+				: href.includes('/channels?') ? 200
+				: href.includes('type=video') ? videoStatus
+				: href.includes('type=playlist') ? playlistStatus
+				: channelStatus;
+			if (status === 200 && href.includes('/channels?')) {
+				return new Response(JSON.stringify({ items: [{ snippet: { title: 'Chaîne officielle',
+					thumbnails: { high: { url: 'https://yt3.ggpht.com/official.jpg' } } }, statistics: { subscriberCount: '42' } }] }),
+					{ status: 200, headers: { 'content-type': 'application/json' } });
+			}
+			if (status === 200 && href.includes('type=playlist')) {
+				return new Response(JSON.stringify({ items: [{ id: { kind: 'youtube#playlist', playlistId: 'PLofficial01' },
+					snippet: { title: 'Playlist officielle' } }] }),
+					{ status: 200, headers: { 'content-type': 'application/json' } });
+			}
+			if (status === 200) {
+				return new Response(JSON.stringify({ items: [{ id: { kind: 'youtube#video', videoId: 'official01' },
+					snippet: { title: 'Vidéo officielle' } }] }),
+					{ status: 200, headers: { 'content-type': 'application/json' } });
+			}
+			return new Response('quota', { status });
+		}
+		if (href.startsWith('https://www.youtube.com/results')) {
+			guestCalls.push(href);
+			return new Response(page, { status: 200, headers: { 'content-type': 'text/html' } });
+		}
+		if (href.startsWith('https://www.youtube.com/channel/')) {
+			guestCalls.push(href);
+			return new Response(channelPage, { status: 200, headers: { 'content-type': 'text/html' } });
+		}
+		if (href.startsWith('https://www.youtube.com/youtubei/v1/search')) {
+			guestCalls.push(href);
+			const payload = JSON.parse(init.body);
+			return new Response(JSON.stringify(
+				payload.params === 'EgIQAw%3D%3D' ? innertubePage([playlistLockup]) : innertubePage([videoRenderer])),
+				{ status: 200, headers: { 'content-type': 'application/json' } });
+		}
+		throw new Error('unexpected external call: ' + href);
+	};
+	return { request: harness({ fetchImpl }), officialCalls, guestCalls };
+}
+
+test('an official 429 falls back to the guest mode once, without the user key', async () => {
+	// Filtre explicite : 429 → items visiteur ; un seul appel officiel
+	// (aucun retry), aucune clé utilisateur dans les URLs visiteurs.
+	const { request, officialCalls, guestCalls } = fourHundredTwentyNineFixture();
+	const filtered = await request('Daft Punk', 'video');
+	assert.equal(filtered.statusCode, 200);
+	assert.equal(filtered.body.items[0].snippet.title, 'Vidéo invitée');
+	assert.equal(officialCalls.length, 1, 'no official retry after 429');
+	assert.equal(officialCalls[0].includes('key=synthetic-key'), true, 'the official call keeps its key');
+	assert.ok(guestCalls.every(url => !url.includes('key=synthetic-key')),
+		'the guest mode never carries the user key');
+	// Legacy mixte (nouvelle fixture : vidéo 429, playlist officielle OK) :
+	// repli vidéo par branche, ordre legacy conservé (playlists d'abord).
+	const mixed = fourHundredTwentyNineFixture({ playlistStatus: 200 });
+	const legacy = await mixed.request('Daft Punk');
+	assert.equal(legacy.statusCode, 200);
+	assert.deepEqual(legacy.body.items.map(item => item.snippet.title),
+		['Playlist officielle', 'Vidéo invitée']);
+	assert.equal(mixed.officialCalls.length, 2, 'video + playlist official calls, no retry');
+	// Fiche chaîne : vidéos 429 → page publique parsée (avec métadonnées).
+	const channel = await request.raw({ channelId: 'UC' + 'c'.repeat(22) });
+	assert.equal(channel.statusCode, 200);
+	assert.deepEqual(channel.body.items.map(item => item.id.videoId), ['lmnopqrstuv']);
+	assert.equal(channel.body.channel.name, 'Chaîne invitée');
+});
+
+test('official errors other than 429 stay failures and successes never reach the guest mode', async () => {
+	// 403 : pas de repli visiteur, 502.
+	const forbidden = await harness({ fetchImpl: async () => new Response('forbidden', { status: 403 }) })('X', 'video');
+	assert.equal(forbidden.statusCode, 502);
+	// Succès : aucun appel visiteur.
+	const officialCalls = [];
+	const success = await harness({ fetchImpl: async url => {
+		const href = typeof url === 'string' ? url : url.href;
+		officialCalls.push(href);
+		return new Response(JSON.stringify({ items: [{ id: { kind: 'youtube#video', videoId: 'official01' },
+			snippet: { title: 'Vidéo officielle' } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+	} })('X', 'video');
+	assert.equal(success.statusCode, 200);
+	assert.equal(success.body.items[0].snippet.title, 'Vidéo officielle');
+	assert.ok(officialCalls.every(url => url.startsWith('https://www.googleapis.com/')),
+		'a successful official search never reaches the guest mode');
+});
+
+test('the channel guest fallback uses two bounded searches with exact-id proof when the videos page redirects', async () => {
+	const channelId = 'UC' + 'f'.repeat(22);
+	const foreignId = 'UC' + '9'.repeat(22);
+	const videoRenderer = (videoId, title, browseId) => ({ videoRenderer: {
+		videoId, title: { runs: [{ text: title }] },
+		ownerText: { runs: [{ text: 'Une chaîne',
+			...(browseId ? { navigationEndpoint: { browseEndpoint: { browseId } } } : {}) }] }
+	} });
+	const channelRenderer = browseId => ({ channelRenderer: { channelId: browseId,
+		title: { simpleText: browseId === channelId ? 'DiGiDiX' : 'Autre chaîne' },
+		thumbnail: { thumbnails: [{ url: 'https://yt3.ggpht.com/digidix.jpg', width: 160 }] } } });
+	// La page /videos renvoie une redirection consent (302) : échec attendu.
+	const consentPage = new Response('', { status: 302 });
+	let channelSearches = 0, videoSearches = 0, channelPageFetches = 0;
+	const page = resultsPageHtml();
+	const fetchImpl = async (url, init) => {
+		const href = typeof url === 'string' ? url : url.href;
+		if (href.startsWith('https://www.youtube.com/channel/')) {
+			channelPageFetches++;
+			return consentPage;
+		}
+		if (href.startsWith('https://www.youtube.com/results')) {
+			return new Response(page, { status: 200, headers: { 'content-type': 'text/html' } });
+		}
+		if (href.startsWith('https://www.youtube.com/youtubei/v1/search')) {
+			const payload = JSON.parse(init.body);
+			const body = payload.params === 'EgIQAg%3D%3D'
+				? innertubePage([channelRenderer(channelId), channelRenderer(foreignId)])
+				: innertubePage([
+					videoRenderer('abcdefghijk', 'Vidéo DiGiDiX un', channelId),
+					videoRenderer('lmnopqrstuv', 'Vidéo DiGiDiX deux', channelId),
+					videoRenderer('yzabcdefghi', 'Vidéo autre chaîne', foreignId),
+					// Vrai doublon : même identifiant que le premier.
+					videoRenderer('abcdefghijk', 'Vidéo DiGiDiX un (doublon)', channelId),
+					videoRenderer('vwxyzabcde', 'Sans preuve', '')
+				]);
+			if (payload.params === 'EgIQAg%3D%3D') channelSearches++;
+			else videoSearches++;
+			return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+		}
+		throw new Error('unexpected external call: ' + href);
+	};
+	const request = harness({ apiKey: '', fetchImpl });
+	const res = await request.raw({ channelId });
+	assert.equal(res.statusCode, 200);
+	assert.equal(channelPageFetches, 1, 'the videos page is tried once');
+	assert.equal(channelSearches, 1, 'at most one channel search');
+	assert.equal(videoSearches, 1, 'at most one video search');
+	// Preuve d'appartenance stricte : seule la chaîne exacte, dédup par vidéo,
+	// jamais la vidéo d'une autre chaîne ni celle sans preuve.
+	assert.deepEqual(res.body.items.map(item => item.id.videoId), ['abcdefghijk', 'lmnopqrstuv']);
+	// Nom et avatar réels venant de l'item chaîne exact normalisé.
+	assert.equal(res.body.channel.name, 'DiGiDiX');
+	assert.equal(res.body.channel.avatar, 'https://yt3.ggpht.com/digidix.jpg');
+	assert.equal(res.body.searchFallback, true, 'the fallback is announced additively');
+	// Chaîne inconnue du moteur : 502 honnête.
+	const unknown = await harness({ apiKey: '', fetchImpl: async url => {
+		const href = typeof url === 'string' ? url : url.href;
+		if (href.startsWith('https://www.youtube.com/channel/')) return new Response('', { status: 302 });
+		if (href.startsWith('https://www.youtube.com/results')) {
+			return new Response(page, { status: 200, headers: { 'content-type': 'text/html' } });
+		}
+		if (href.startsWith('https://www.youtube.com/youtubei/v1/search')) {
+			return new Response(JSON.stringify(innertubePage([channelRenderer(foreignId)])),
+				{ status: 200, headers: { 'content-type': 'application/json' } });
+		}
+		throw new Error('unexpected external call: ' + href);
+	} }).raw({ channelId: 'UC' + 'e'.repeat(22) });
+	assert.equal(unknown.statusCode, 502);
 });
 
 test('the guest search fails with a generic 502 on unusable pages, missing filters or failed responses', async () => {

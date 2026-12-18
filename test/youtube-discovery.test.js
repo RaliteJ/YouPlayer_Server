@@ -8,7 +8,16 @@ let originalDocument;
 
 before(() => {
 	originalDocument = globalThis.document;
-	globalThis.document = { getElementById: id => elements[id] || null };
+	globalThis.document = {
+		getElementById: id => elements[id] || null,
+		// closeYoutubeChannelProfile nettoie aussi le conteneur unifié
+		// (classe + héros) : fixture `.spotify-results` injectable par test.
+		querySelector: selector => selector === '.spotify-results'
+			? elements['.spotify-results'] || null
+			: null,
+		// La collecte unifiée rend les cartes vidéo dans un conteneur temporaire.
+		createElement: () => ({ innerHTML: '', querySelector: () => null, querySelectorAll: () => [] })
+	};
 });
 
 after(() => {
@@ -66,6 +75,76 @@ test('channel cards expose an internal profile entry and no play action', async 
 	assert.match(view.ytResults.innerHTML, /data-channel-profile=/);
 	assert.match(view.ytResults.innerHTML, /Voir le profil/);
 	assert.doesNotMatch(view.ytResults.innerHTML, /youtube-add|youtube-like|youtube-options|import-youtube-playlist/);
+});
+
+test('a new search closes a stale channel profile in the unified results', async () => {
+	let heroRemoved = false;
+	const hero = { remove: () => { heroRemoved = true; }, querySelector: () => null };
+	const unified = {
+		classList: { removed: [], remove(name) { this.removed.push(name); } },
+		querySelector: selector => selector === '.youtube-channel-hero' ? hero : null
+	};
+	elements = { 'query_yt': { value: 'Jul' }, '.spotify-results': unified };
+	const { view } = viewFor([]);
+	view.youtubeChannelProfile = { id: CHANNEL_ID };
+	await view.searchYoutube();
+	assert.equal(heroRemoved, true, 'the stale hero is removed together with the class');
+	assert.deepEqual(unified.classList.removed, ['channel-profile-open']);
+	assert.equal(view.youtubeChannelProfile, null, 'the stale profile guard is cleared');
+});
+
+test('the YouTube collection distinguishes not-requested from failed requests', async () => {
+	const view = createDiscoveryView({ apiUrl: '/' });
+	view.currentUser = { id: 'user-1' };
+	view.escapeHtml = escapeHtmlSimple;
+	const requests = [];
+	const channelFixture = {
+		id: { kind: 'youtube#channel', channelId: 'UC' + 'a'.repeat(22) },
+		snippet: { title: 'DiGiDiX', channelTitle: 'DiGiDiX',
+			thumbnails: { medium: { url: 'https://example.test/portrait.jpg' } } }
+	};
+	let videoResponse = { items: [] }, channelResponse = { items: [] };
+	view.apiFetch = async (path, method, body) => {
+		requests.push(body?.type);
+		if (body?.type === 'video') return videoResponse;
+		if (body?.type === 'channel') return channelResponse;
+		throw new Error('unexpected request');
+	};
+	// Titres : vidéo seule — le channel non demandé ne compte ni comme
+	// réussite ni comme échec, aucun statut d'indisponibilité.
+	let result = await view.collectExternalTracks('Jul', ['youtube'], 'tracks');
+	assert.deepEqual(requests, ['video']);
+	assert.equal(result.youtube.status, '');
+	// Artistes : chaîne seule.
+	requests.length = 0;
+	result = await view.collectExternalTracks('Jul', ['youtube'], 'artists');
+	assert.deepEqual(requests, ['channel']);
+	assert.equal(result.youtube.status, '');
+	// Tout : deux requêtes parallèles ; échec du channel = réussite partielle
+	// (silencieux, cartes vidéo conservées).
+	requests.length = 0;
+	channelResponse = null;
+	result = await view.collectExternalTracks('Jul', ['youtube'], 'all');
+	assert.deepEqual(requests, ['video', 'channel']);
+	assert.equal(result.youtube.status, '', 'a partial success is not an outage');
+	// Partiel inverse : vidéo en échec + channel valide — les chaînes restent
+	// servies, statut silencieux.
+	videoResponse = null;
+	channelResponse = { items: [channelFixture] };
+	result = await view.collectExternalTracks('Jul', ['youtube'], 'all');
+	assert.equal(result.youtube.status, '');
+	assert.deepEqual(result.youtube.channels.map(item => item.id.channelId),
+		['UC' + 'a'.repeat(22)], 'the valid channel list survives a video failure');
+	// Échec total (Tout) : les deux réponses nulles.
+	videoResponse = null;
+	channelResponse = null;
+	result = await view.collectExternalTracks('Jul', ['youtube'], 'all');
+	assert.equal(result.youtube.status, 'YouTube indisponible');
+	// Aucune régression SoundCloud : collecte SC seule, YouTube null.
+	view.apiFetch = async path => path === '/soundcloud/status' ? { enabled: false } : null;
+	const soundcloud = await view.collectExternalTracks('Jul', ['soundcloud'], 'all');
+	assert.equal(soundcloud.youtube, null);
+	assert.equal(soundcloud.soundcloud.status, 'SoundCloud non activé');
 });
 
 test('mixed results keep video and playlist behaviour and malformed entries are skipped', async () => {

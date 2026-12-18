@@ -249,7 +249,96 @@ test('a premium-blocked Spotify track triggers the audit callback and fails the 
 	manager.stopAll('test_cleanup');
 });
 
-test('a premium fast client followed by a successful YouTube retry never audits', async () => {
+test('seeking a special stream reuses the confirmed source and confirms the duration', async () => {
+	let resolutions = 0;
+	const { manager, children } = createHarness(async () => {
+		resolutions++;
+		return 'resolved-source';
+	}, {
+		youtubePremiumProbe: { hasPositive: () => true, probe: () => {} },
+		resolveSoundCloudFallback: () => ['https://soundcloud.com/a/b']
+	});
+	const owner = { userId: 'user-a', sessionId: 'session-a' };
+	const track = { type: 'spotify', title: 'T', artist: 'A',
+		url: 'https://open.spotify.com/track/' + 'C'.repeat(22) };
+	const stream = manager.createStream({ owner, track });
+	try {
+		await manager.openStream(stream.id, owner, new PassThrough());
+		children[0].child.stderr.write(Buffer.from('YOUPLAYER_DURATION=500.0\n'));
+		children[0].child.stdout.write(Buffer.from('source audio'));
+		children[1].child.stdout.write(Buffer.from('audio'));
+		assert.equal(manager.getStream(stream.id)?.durationSeconds, 500);
+		// Source audio CONFIRMÉE = le permalink SC qui a émis l'audio (pas la
+		// résolution initiale du titre).
+		assert.equal(children[0].args.at(-1), 'https://soundcloud.com/a/b');
+		// Seek : même track/owner/nextEnabled, source ÉPINGLÉE (aucune
+		// nouvelle résolution), position via FFmpeg, durée pré-seedée.
+		const seeked = manager.seekStream(stream.id, owner, 120);
+		assert.ok(seeked);
+		assert.notEqual(seeked.id, stream.id);
+		assert.equal(seeked.startPosition, 120);
+		assert.equal(seeked.pinnedSource, 'https://soundcloud.com/a/b');
+		assert.equal(seeked.durationSeconds, 500, 'confirmed duration carries over');
+		assert.equal(seeked.track, track);
+		assert.equal(seeked.nextEnabled, true);
+		await manager.openStream(seeked.id, owner, new PassThrough());
+		// Branche SC au même format sans preview — pas de résolution, pas de
+		// repli différent.
+		assert.equal(children[2].args.at(-1), 'https://soundcloud.com/a/b');
+		assert.equal(children[2].args.includes('--downloader'), true);
+		assert.equal(children[2].args.includes('bestaudio[format_id!*=preview]/best[format_id!*=preview]'), true);
+		assert.equal(children[2].args.includes('--extractor-args'), false);
+		assert.equal(resolutions, 1, 'the pinned source never re-resolves');
+	} finally { manager.stopAll('test_cleanup'); }
+});
+
+test('seekStream refuses an unconfirmed STARTING stream, bad ownership and end-of-track jumps', async () => {
+	const { manager, children } = createHarness(async () => 'abcdefghijk');
+	const owner = { userId: 'user-a', sessionId: 'session-a' };
+	const stream = manager.createStream({ owner, track: { id: 'youtube-id' } });
+	try {
+		await manager.openStream(stream.id, owner, new PassThrough());
+		// STARTING sans source confirmée : pas de seek (même avec la durée
+		// lue sur stderr, l'audio n'a jamais coulé).
+		children[0].child.stderr.write(Buffer.from('YOUPLAYER_DURATION=500\n'));
+		assert.equal(manager.seekStream(stream.id, owner, 30), null,
+			'a STARTING stream without confirmed audio refuses seeks');
+		// Mauvais propriétaire : refus.
+		children[1].child.stdout.write(Buffer.from('audio'));
+		assert.equal(manager.seekStream(stream.id, { userId: 'user-b', sessionId: 'session-b' }, 30), null);
+		assert.equal(manager.seekStream(stream.id, owner, 500), null, 'no jump to the exact end');
+		const seeked = manager.seekStream(stream.id, owner, 30);
+		assert.ok(seeked, 'valid seek is accepted');
+		assert.notEqual(seeked.id, stream.id, 'the old stream is replaced');
+		assert.equal(manager.getStream(stream.id), null, 'the replaced stream is stopped');
+	} finally { manager.stopAll('test_cleanup'); }
+});
+
+test('the finished stream stays seekable through its TTL reference, invalidated on replace', async () => {
+	const { manager, children } = createHarness(async () => 'abcdefghijk');
+	const owner = { userId: 'user-a', sessionId: 'session-a' };
+	const stream = manager.createStream({ owner, track: { id: 'youtube-id' } });
+	try {
+		await manager.openStream(stream.id, owner, new PassThrough());
+		children[0].child.stderr.write(Buffer.from('YOUPLAYER_DURATION=300\n'));
+		children[1].child.stdout.write(Buffer.from('audio'));
+		children[1].child.exitCode = 0;
+		children[1].child.emit('close', 0, null);
+		assert.equal(stream.state, FIRST_TRACK_STREAM_STATES.FINISHED);
+		// Fin de production mais navigateur lit encore : le seek passe par
+		// la référence TTL (même track/source épinglées).
+		const seeked = manager.seekStream(stream.id, owner, 30);
+		assert.ok(seeked, 'a finished stream remains seekable through the TTL reference');
+		assert.equal(seeked.durationSeconds, 300);
+		assert.equal(seeked.startPosition, 30);
+		// Remplacement (STOPPED) invalide la référence.
+		manager.stopForSession('session-a', 'replaced');
+		assert.equal(manager.seekStream(seeked.id, owner, 45), null,
+			'seek beyond the replacement is refused');
+	} finally { manager.stopAll('test_cleanup'); }
+});
+
+test("a premium fast client followed by a successful YouTube retry never audits", async () => {
 	let auditCalls = 0;
 	const { manager, children } = createHarness(
 		async () => 'youtube-id',
@@ -370,6 +459,78 @@ test('a positive watch probe starts the ordered SoundCloud sources before YouTub
 	assert.equal(resolutions, 1);
 	assert.equal(children.filter(child => child.command === "ffmpeg").length, 1);
 	manager.stopAll();
+});
+
+test('the real downloader duration is parsed from fragmented stderr and published once at audio start', async () => {
+	const { manager, children } = createHarness(async () => 'abcdefghijk', {
+		youtubePremiumProbe: { hasPositive: () => true, probe: () => {} },
+		resolveSoundCloudFallback: () => ['https://soundcloud.com/a/b']
+	});
+	const owner = { userId: 'user-a', sessionId: 'session-a' };
+	const track = { type: 'spotify', title: 'T', artist: 'A',
+		url: 'https://open.spotify.com/track/' + 'A'.repeat(22) };
+	const stream = manager.createStream({ owner, track });
+	const response = new PassThrough();
+	try {
+		await manager.openStream(stream.id, owner, response);
+		// Les demandes yt-dlp portent les drapeaux durée (stdout audio intact).
+		assert.equal(children[0].args.includes('--no-simulate'), true);
+		assert.deepEqual(
+			children[0].args.slice(children[0].args.indexOf('--print'),
+				children[0].args.indexOf('--print') + 2),
+			['--print', 'before_dl:YOUPLAYER_DURATION=%(duration)s']);
+		assert.equal(children[0].args.includes('/dev/stderr'), false,
+			'/dev/stderr is never used (pipe socket: ENXIO)');
+		assert.equal(manager.getStream(stream.id)?.durationSeconds ?? null, null,
+			'nothing published before FFmpeg audio');
+		// Le vrai downloader émet d'abord son audio (stdout) — la source
+		// audio confirmée peut être enregistrée ; FFmpeg publie ensuite.
+		children[0].child.stdout.write(Buffer.from('source audio'));
+		// stderr fragmenté : la ligne arrive en deux morceaux (+ bruit).
+		children[0].child.stderr.write(Buffer.from('warn line\nYOUPLAYER_DUR'));
+		children[0].child.stderr.write(Buffer.from('ATION=213.0\nother\n'));
+		assert.equal(manager.getStream(stream.id)?.durationSeconds ?? null, null,
+			'parsing alone never publishes');
+		// L'audio FFmpeg démarre → durée publiée une fois.
+		children[1].child.stdout.write(Buffer.from('audio'));
+		assert.equal(manager.getStream(stream.id)?.durationSeconds, 213);
+		// Une seconde ligne ne re-publie pas.
+		children[0].child.stderr.write(Buffer.from('YOUPLAYER_DURATION=999\n'));
+		assert.equal(manager.getStream(stream.id)?.durationSeconds, 213);
+	} finally { manager.stopAll('test_cleanup'); }
+});
+
+test('the channel fallback path also requests the real duration', async () => {
+	const { manager, children } = createHarness(async () => 'abcdefghijk', {
+		youtubePremiumProbe: { hasPositive: () => true, probe: () => {} },
+		resolveSoundCloudFallback: () => ['https://soundcloud.com/a/b']
+	});
+	const owner = { userId: 'user-a', sessionId: 'session-a' };
+	const track = { type: 'spotify', title: 'T', artist: 'A',
+		url: 'https://open.spotify.com/track/' + 'B'.repeat(22) };
+	const stream = manager.createStream({ owner, track });
+	try {
+		await manager.openStream(stream.id, owner, new PassThrough());
+		// Durée du SC écarté, écrite avant sa fermeture (enfant courant).
+		children[0].child.stderr.write(Buffer.from('YOUPLAYER_DURATION=100.0\n'));
+		// Le flux démarre sur le lien SoundCloud (mémorisé/recherche) puis
+		// échoue : repli final YouTube (children[2], ffmpeg = children[1]).
+		closeDownloader(children[0].child, 1, 'ERROR: unavailable');
+		// Repli final YouTube : même extraction de durée.
+		assert.equal(children[2].args.includes('--no-simulate'), true);
+		assert.deepEqual(
+			children[2].args.slice(children[2].args.indexOf('--print'),
+				children[2].args.indexOf('--print') + 2),
+			['--print', 'before_dl:YOUPLAYER_DURATION=%(duration)s']);
+		children[2].child.stderr.write(Buffer.from('YOUPLAYER_DURATION=4215.5\n'));
+		// stderr tardif du SC écarté : closeDownloader a terminé son stderr,
+		// l'événement est simulé (emit) AVANT l'audio FFmpeg — la garde
+		// child !== ytDlp doit rejeter la donnée sans pollution.
+		children[0].child.stderr.emit('data', Buffer.from('YOUPLAYER_DURATION=777\n'));
+		children[1].child.stdout.write(Buffer.from('audio'));
+		assert.equal(manager.getStream(stream.id)?.durationSeconds, 4215.5,
+			'only the audio-producing candidate is published');
+	} finally { manager.stopAll('test_cleanup'); }
 });
 
 test('a remembered Spotify link starts the stream, and its failure triggers the real search without retrying it', async () => {
@@ -564,6 +725,8 @@ test("YouTube Premium evidence from the default client starts the artist's Sound
 			"--no-cookies",
 			"--no-cache-dir",
 			"--no-progress",
+			"--no-simulate",
+			"--print", "before_dl:YOUPLAYER_DURATION=%(duration)s",
 			"--output", "-",
 			"--",
 			ARTIST_SOURCE,

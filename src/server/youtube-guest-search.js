@@ -14,6 +14,7 @@ const MAX_PAGE_BYTES = 8 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 10_000;
 const WALK_DEPTH_LIMIT = 40;
+const MAX_CHANNEL_VIDEOS = 40;
 // Miniatures acceptées : HTTPS sur des hôtes YouTube connus, sinon omises.
 const THUMBNAIL_HOSTS = new Set(["i.ytimg.com", "yt3.ggpht.com", "yt3.googleusercontent.com"]);
 const VIDEO_ID_PATTERN = /^[\w-]{11}$/;
@@ -139,14 +140,32 @@ function safeThumbnails(sources) {
 
 const titleText = renderer => renderer?.runs?.[0]?.text || renderer?.simpleText || renderer?.content || "";
 
+// Chaîne d'une vidéo : l'identifiant UC validé est lu dans le endpoint de
+// navigation de chaque source de byline (ownerText puis longBylineText, même
+// quand ownerText ne porte que le texte). Rien n'est inventé : sans endpoint
+// valide, aucune chaîne n'est annoncée.
+function videoChannelId(renderer) {
+	for (const byline of [renderer?.ownerText, renderer?.longBylineText]) {
+		const runs = Array.isArray(byline?.runs) ? byline.runs : [];
+		for (const run of runs) {
+			const browseId = run?.navigationEndpoint?.browseEndpoint?.browseId;
+			if (typeof browseId === "string" && CHANNEL_ID_PATTERN.test(browseId)) return browseId;
+		}
+	}
+	return null;
+}
+
 function videoItem(renderer) {
 	const videoId = renderer?.videoId;
 	if (typeof videoId !== "string" || !VIDEO_ID_PATTERN.test(videoId)) return null;
+	const ownerRun = renderer?.ownerText?.runs?.[0] || renderer?.longBylineText?.runs?.[0] || "";
+	const channelId = videoChannelId(renderer);
 	return {
 		id: { kind: "youtube#video", videoId },
 		snippet: {
 			title: titleText(renderer.title) || "",
-			channelTitle: renderer.ownerText?.runs?.[0]?.text || renderer.longBylineText?.runs?.[0]?.text || "",
+			channelTitle: ownerRun?.text || "",
+			...(channelId ? { channelId } : {}),
 			thumbnails: safeThumbnails(renderer.thumbnail?.thumbnails)
 		}
 	};
@@ -163,6 +182,51 @@ function channelItem(renderer) {
 			thumbnails: safeThumbnails(renderer.thumbnail?.thumbnails)
 		}
 	};
+}
+
+// Logo réel de la chaîne (jamais une miniature vidéo) : trois formes
+// connues de ytInitialData, chacune bornée et validée par safeThumbnailUrl
+// (hôtes YouTube seulement).
+function channelAvatarFrom(initialData) {
+	const sources = [];
+	const modernImage = initialData?.header?.pageHeaderRenderer?.content
+		?.pageHeaderViewModel?.image?.decoratedAvatarViewModel?.avatar?.avatarViewModel?.image;
+	if (Array.isArray(modernImage?.sources)) sources.push(...modernImage.sources);
+	const legacy = initialData?.header?.c4TabbedHeaderRenderer?.avatar?.thumbnails;
+	if (Array.isArray(legacy)) sources.push(...legacy);
+	const micro = initialData?.microformat?.microformatDataRenderer?.thumbnail?.thumbnails;
+	if (Array.isArray(micro)) sources.push(...micro);
+	for (const source of sources) {
+		const url = safeThumbnailUrl(source?.url);
+		if (url) return url;
+	}
+	return "";
+}
+
+// Abonnés : uniquement le texte réel affiché par la page, jamais inventé.
+function channelSubscribersFrom(initialData) {
+	const rows = initialData?.header?.pageHeaderRenderer?.content?.pageHeaderViewModel
+		?.metadata?.contentMetadataViewModel?.metadataRows || [];
+	for (const row of (Array.isArray(rows) ? rows : [])) {
+		for (const part of (Array.isArray(row?.metadataParts) ? row.metadataParts : [])) {
+			const match = /^[\d.,]+(?:\s*[KMB])?\s+subscribers?$/i.exec(String(part?.text?.content || "").trim());
+			if (match) return match[0];
+		}
+	}
+	return "";
+}
+
+// Compte de vues réel exploitable (entier) pour un top sans clé : chiffres
+// avec groupes de milliers (virgule, espace ou insécable), suffixe
+// view/views, texte entier — jamais d'abréviations (K/M/B) ni « streaming »,
+// qui produiraient un faux classement. Absent, aucun top n'est produit
+// (jamais d'invention).
+function viewCountValue(renderer) {
+	const text = String(renderer?.viewCountText?.simpleText
+		|| renderer?.viewCountText?.runs?.[0]?.text || "").trim();
+	const match = /^(\d+|\d{1,3}(?:[,\u00a0 ]\d{3})+)\s+views?$/i.exec(text);
+	if (!match) return 0;
+	return Number(match[1].replace(/[,\u00a0 ]/g, ""));
 }
 
 function playlistFromLockup(renderer) {
@@ -341,7 +405,7 @@ export function createYoutubeGuestSearch({ fetchImpl = (...args) => fetch(...arg
 		}
 	}
 
-	return async function guestSearch(query, filter) {
+	const guestSearch = async function guestSearch(query, filter) {
 		const current = await ensureSession();
 		const payload = { context: current.context, query };
 		if (filter !== "all") {
@@ -360,4 +424,130 @@ export function createYoutubeGuestSearch({ fetchImpl = (...args) => fetch(...arg
 		}, payload);
 		return normalizeResults(data);
 	};
+
+	// Fiche chaîne sans clé : la page publique fixe /channel/UC…/videos
+	// (onglet « Vidéos » ciblé — jamais une recherche par nom). Mêmes bornes
+	// que la recherche : corps limité, extraction ytInitialData, parcours
+	// borné aux contenus de l'onglet grille (structure tabs inattendue =
+	// échec explicite, jamais de bruit) ; vidéos de la réponse dans l'ordre,
+	// dédupliquées, limitées, avec le nom réel de la chaîne et l'identifiant
+	// validé propagés pour les vidéos sans byline.
+	function channelTabGrids(initialData) {
+		const tabs = initialData?.contents?.twoColumnBrowseResultsRenderer?.tabs;
+		if (!Array.isArray(tabs)) return null;
+		const grids = tabs
+			.map(tab => tab?.tabRenderer?.content?.richGridRenderer)
+			.filter(Boolean);
+		return grids.length ? grids : null;
+	}
+
+	async function channelVideosFromPage(channelId) {
+		if (typeof channelId !== "string" || !CHANNEL_ID_PATTERN.test(channelId)) throw guestFailure();
+		try {
+			const response = await fetchImpl(`https://www.youtube.com/channel/${channelId}/videos?hl=en`, {
+				headers: BROWSER_HEADERS,
+				redirect: "error",
+				credentials: "omit",
+				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+			});
+			if (!response.ok) throw guestFailure();
+			const page = await readBounded(response, MAX_PAGE_BYTES);
+			const initialData = extractInitialData(page);
+			const grids = initialData ? channelTabGrids(initialData) : null;
+			if (!grids) throw guestFailure();
+			const headerTitle = initialData?.header?.pageHeaderRenderer?.pageTitle;
+			const microTitle = initialData?.microformat?.microformatDataRenderer?.title;
+			const channelName = [headerTitle, microTitle]
+				.filter(value => typeof value === "string" && value.trim())
+				.map(value => value.trim())[0] || "";
+			const items = [];
+			const seen = new Set();
+			let allViewCounts = true;
+			for (const grid of grids) {
+				walkRenderers(grid, node => {
+					if (!node?.videoRenderer) return;
+					const renderer = node.videoRenderer;
+					const item = videoItem(renderer);
+					if (!item) return;
+					// Données réelles de la page elle-même : nom de chaîne
+					// manquant et identifiant déjà validé de CETTE chaîne.
+					if (!item.snippet.channelTitle && channelName) item.snippet.channelTitle = channelName;
+					if (!item.snippet.channelId) item.snippet.channelId = channelId;
+					if (seen.has(item.id.videoId)) return;
+					seen.add(item.id.videoId);
+					item.__viewCount = viewCountValue(renderer);
+					if (item.__viewCount <= 0) allViewCounts = false;
+					items.push(item);
+				});
+			}
+			const channel = {
+				name: channelName,
+				avatar: channelAvatarFrom(initialData),
+				subscribers: channelSubscribersFrom(initialData)
+			};
+			// Top sans clé : seulement un réordonnancement des vidéos
+			// récupérées quand chaque compte de vues est réel ; sinon aucun
+			// top (repli « Vidéos récentes » explicite côté front).
+			let topItems;
+			if (items.length && allViewCounts) {
+				topItems = items.slice().sort((a, b) => b.__viewCount - a.__viewCount)
+					.slice(0, 5)
+					.map(({ __viewCount, ...clean }) => clean);
+			}
+			for (const item of items) delete item.__viewCount;
+			return { items, channel, ...(topItems ? { topItems } : {}) };
+		} catch (error) {
+			if (error instanceof RequestValidationError) throw error;
+			// Réseau, HTML, extraction : échec générique borné.
+			throw guestFailure();
+		}
+	}
+
+	// Repli sans consent ni cookies (page /videos redirigée — consent.youtube —
+	// ou illisible) : au plus UNE recherche chaîne (l'identifiant UC lui-même,
+	// qui renvoie l'item exact avec avatar) et UNE recherche vidéos du nom
+	// confirmé. La chaîne et les vidéos ne sont retenues que si l'identifiant
+	// correspond EXACTEMENT (jamais une autre chaîne) ; dédup par vidéo ;
+	// jamais de topItems pour des résultats de recherche. Sans item chaîne
+	// exact ou si la recherche échoue : 502 honnête ; chaîne connue mais
+	// aucune vidéo confirmée : résultat [] valide.
+	async function channelVideosFromSearch(channelId) {
+		const channels = await guestSearch(channelId, "channel");
+		const exact = (Array.isArray(channels) ? channels : [])
+			.find(item => item?.id?.channelId === channelId);
+		if (!exact) throw guestFailure();
+		const name = String(exact.snippet?.title || "").trim();
+		const avatar = safeThumbnailUrl(exact.snippet?.thumbnails?.medium?.url)
+			|| safeThumbnailUrl(exact.snippet?.thumbnails?.default?.url) || "";
+		if (!name) {
+			return { items: [], channel: { name: "", avatar, subscribers: "" }, searchFallback: true };
+		}
+		const videos = await guestSearch(name, "video");
+		const items = [];
+		const seen = new Set();
+		for (const item of (Array.isArray(videos) ? videos : [])) {
+			if (item?.snippet?.channelId !== channelId) continue;
+			if (seen.has(item.id.videoId)) continue;
+			seen.add(item.id.videoId);
+			items.push(item);
+		}
+		return { items, channel: { name, avatar, subscribers: "" }, searchFallback: true };
+	}
+
+	async function channelVideos(channelId) {
+		if (typeof channelId !== "string" || !CHANNEL_ID_PATTERN.test(channelId)) throw guestFailure();
+		try {
+			const pageResult = await channelVideosFromPage(channelId);
+			return pageResult;
+		} catch (error) {
+			if (error instanceof RequestValidationError && error.statusCode === 502) {
+				// Page inaccessible (redirection consent, etc.) : repli recherche.
+				return await channelVideosFromSearch(channelId);
+			}
+			throw error;
+		}
+	}
+
+	guestSearch.channelVideos = channelVideos;
+	return guestSearch;
 }

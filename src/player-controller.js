@@ -201,6 +201,8 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
             this.playerState.loading = false;
             this.updateMediaPlaybackState('playing');
             this.syncStateFromAudio(true);
+            // Démarrage effectif : la durée réelle du flux (une fois).
+            if (this.currentSpecialStream) this.fetchStreamDurationOnce();
             console.debug('[Player] playing', this.currentId);
         });
         audio.addEventListener('pause', () => {
@@ -259,12 +261,41 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
         if (!player) return;
         const offset = this.currentSpecialStream?.startPosition || 0;
         this.playerState.currentTime = Number.isFinite(player.currentTime) ? player.currentTime + offset : offset;
-        this.playerState.duration = Number.isFinite(player.duration) ? player.duration + offset : 0;
+        // Flux spécial : JAMAIS la durée progressive du média ni la métadonnée
+        // catalogue (peuvent différer du vrai flux) — la durée totale vient du
+        // vrai downloader via /audio/:id/status. Fichiers classiques : durée
+        // native conservée (curseur normal).
+        if (this.currentSpecialStream) {
+            const total = Number.isFinite(this.currentSpecialStream.durationSeconds)
+                && this.currentSpecialStream.durationSeconds > 0
+                ? this.currentSpecialStream.durationSeconds : 0;
+            this.playerState.duration = total;
+        } else {
+            this.playerState.duration = Number.isFinite(player.duration) ? player.duration + offset : 0;
+        }
         this.playerState.playing = !player.paused && !player.ended;
         this.updatePlayerProgress();
         this.renderPlayerTransport();
         this.updateMediaPositionState(player, forcePositionUpdate);
         this.savePlaybackPosition(forcePositionUpdate);
+    },
+
+    // Durée réelle du flux : UNE seule demande par stream, déclenchée au
+    // démarrage effectif (événement playing) ; garde d'identité du stream,
+    // erreur silencieuse (temps écoulé et total —), jamais de boucle.
+    async fetchStreamDurationOnce() {
+        const stream = this.currentSpecialStream;
+        if (!stream || stream.durationFetched || stream.durationSeconds != null) return;
+        stream.durationFetched = true;
+        try {
+            const status = await this.apiFetch(`/audio/${encodeURIComponent(stream.id)}/status`);
+            if (this.currentSpecialStream !== stream) return;
+            const duration = Number(status?.duration_seconds);
+            if (Number.isFinite(duration) && duration > 0) {
+                stream.durationSeconds = duration;
+                this.syncStateFromAudio(true);
+            }
+        } catch { /* silencieux : temps écoulé et total — */ }
     },
 
     reportUnplayableTrack(reason, target = {}) {
@@ -753,6 +784,8 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
     },
 
     async advanceToNextSong(reason = 'auto') {
+        // Remplacement de flux en vol (seek) : aucune transition ne part.
+        if (this.streamSeekPending) return;
         if (['manual', 'media-session'].includes(reason)) this.sleepTimer?.resume();
         if (this.sleepTimer?.check()) return;
         if (this.queueEditPromise) await this.queueEditPromise;
@@ -806,7 +839,7 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
         return this.currentSpecialStream ? this.specialPlayer : this.lecteur;
     },
 
-    async startSpecialPlayback(data) {
+    async startSpecialPlayback(data, { playing = true } = {}) {
         if (!this.specialPlayer || !data?.stream_id || !data?.audio_url) {
             throw new Error('Lecteur spécial indisponible');
         }
@@ -820,7 +853,10 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
             id: data.stream_id,
             startPosition: data.start_position || 0,
             audioUrl: data.audio_url,
-            nextEnabled: data.first_track_next_enabled !== false
+            nextEnabled: data.first_track_next_enabled !== false,
+            // Durée confirmée du downloader (seek) : barre stable dès le remplacement.
+            durationSeconds: Number.isFinite(data.duration_seconds) && data.duration_seconds > 0
+                ? data.duration_seconds : null
         };
         // A new stream is a new attempt and may report a failure again.
         this.playFailureReportedKey = null;
@@ -836,7 +872,8 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
             this.recordAudioDiagnostic('[PLAYER_INSTANCE]', 'active', payload);
             console.log('[PLAYER_INSTANCE]', payload);
         }
-        this.userPausedAudio = false;
+        // Le seek en pause adopte le nouveau flux sans démarrer le son.
+        this.userPausedAudio = playing !== true;
         this.lastPositionStateSecond = -1;
         this.playerState.loading = true;
         const nextUrl = `${API_URL}${data.audio_url}`;
@@ -850,6 +887,7 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
         const stream = this.currentSpecialStream;
         const ownerId = this.currentUser?.id ?? null;
         const generation = this.accountPlaybackGeneration || 0;
+        if (!playing) return;
         const playResolved = await this.playAudioWithDiagnostics(this.specialPlayer, {
             trigger: 'start-special-playback',
             streamId: data.stream_id
@@ -943,6 +981,9 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
 
     async handleSpecialStreamEnded() {
         if (!this.currentSpecialStream || this.suppressSpecialPlayerEvents) return;
+        // Seek en vol : la destruction de l'ancien flux (serveur) est attendue,
+        // jamais une fin réelle — seulement ce flux, jamais le nouveau.
+        if (this.streamSeekPending === this.currentSpecialStream) return;
         this.logNextDiagnostic('SPECIAL_ENDED_HANDLER_START', {
             streamId: this.currentSpecialStream.id
         });
@@ -952,6 +993,9 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
 
     async handleSpecialStreamError() {
         if (!this.currentSpecialStream || this.suppressSpecialPlayerEvents) return;
+        // Seek en vol : la destruction de l'ancien flux (serveur) est attendue,
+        // jamais une erreur réelle — la routine n'est même pas revendiquée.
+        if (this.streamSeekPending === this.currentSpecialStream) return;
         // One failure routine per stream: a play() rejection and its media
         // error event must not repeat the recovery, the report or the advance.
         if (this.currentSpecialStream.failureHandled) return;
@@ -1169,7 +1213,9 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
                     ? { playlist: trackId.previewPlaylist, index: trackId.previewIndex, key: trackId.key }
                     : { song: trackId })
                 : { arg: Number(trackId) };
-            if (playNow && this.controlledPlayback) body.controlled = true;
+            // Contrat serveur : addSoundCloudTrack rejette toute présence de
+            // controlled — insertion SC = métadonnées seules, relais direct.
+            if (playNow && this.controlledPlayback && body.song?.type !== 'soundcloud') body.controlled = true;
             if (playNow && collection) {
                 body.collection = collection;
                 body.collectionIndex = collectionIndex;
@@ -1281,6 +1327,8 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
     },
 
     async nextSong(reason = 'auto') {
+        // Remplacement de flux en vol (seek) : aucune transition ne part.
+        if (this.streamSeekPending) return;
         if (['select', 'previous'].includes(reason)) this.sleepTimer?.resume();
         if (this.sleepTimer?.check()) return;
         if (this.queueEditPromise) await this.queueEditPromise;
@@ -1480,10 +1528,9 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
                 { trigger: 'media-session-play' }
             )),
             seekto: withDiagnosticLog('seekto', (details) => {
-                const player = this.activeAudioPlayer();
-                if (!player || !Number.isFinite(details.seekTime)) return;
-                const time = Math.max(0, details.seekTime - (this.currentSpecialStream?.startPosition || 0));
-                player.currentTime = Math.min(time, player.duration || time);
+                // Seek commun : natif si seekable, POST flux spécial sinon.
+                if (!Number.isFinite(details.seekTime)) return;
+                void this.seekPlayer(details.seekTime, { commit: true });
             }),
             stop: withDiagnosticLog('stop', () => {
                 if (this.currentSpecialStream) {
@@ -1512,7 +1559,9 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
         if (!('mediaSession' in navigator)
             || typeof navigator.mediaSession.setPositionState !== 'function') return;
         const offset = this.currentSpecialStream?.startPosition || 0;
-        const duration = player?.duration + offset;
+        // Même durée que l'interface (totale réelle du flux, native sinon) ;
+        // la reprise n'ajoute que l'offset à la position.
+        const duration = this.playerState.duration;
         const position = player?.currentTime + offset;
         if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(position)) return;
 

@@ -19,6 +19,7 @@ import { installAndroidPlayer } from './android-player.js';
 import { audioDiagnostics } from './audio-diagnostics.js';
 import { AudioCrossfade } from './audio-crossfade.js';
 import { rediscoverPlaylist, SleepTimer } from './library-tools.js';
+import { SWIPE_BACK_EDGE_PX } from './track-gestures.js';
 
 const API_URL = window.location.origin;
 
@@ -67,6 +68,8 @@ const App = {
     repeatTrack: false,
     currentUser: null,
     availablePlaylists: [],
+    viewHistory: [],
+    viewHistoryBusy: false,
     libraryPreferences: { pinned: [], recent: [] },
     draftPlaylists: null,
     libraryWritePromise: null,
@@ -346,6 +349,68 @@ const App = {
             });
         });
 
+        // Retour mobile : swipe gauche→droite depuis le bord gauche (même
+        // seuil que le grand lecteur). Priorités : overlay lecteur et file
+        // (leurs propres gestes), puis fiche inline ouverte via son bouton
+        // (vue active seulement), sinon la vue précédente mémorisée.
+        let swipeStart = null;
+        const swipeBackAllowed = (startX, deltaX, deltaY, target) => {
+            if (deltaX < 90 || Math.abs(deltaX) <= Math.abs(deltaY) * 1.2) return false;
+            if (startX > SWIPE_BACK_EDGE_PX) return false;
+            if (this.nowPlayingOpen || this.queueDrawerOpen) return false;
+            // Écran de connexion, modales et dialogues : jamais de retour par balayage.
+            if (document.body?.classList?.contains('auth-required')) return false;
+            const modal = document.querySelector('.modal-overlay');
+            if (modal && modal.style.display !== 'none' && modal.style.display !== '') return false;
+            if (document.querySelector('dialog[open]')) return false;
+            if (target?.closest?.('input, select, textarea, button, a, label, .player-controls, .queue-drawer, .queue-drawer-overlay, .now-playing-overlay')) return false;
+            return true;
+        };
+        document.addEventListener('touchstart', event => {
+            if (!window.matchMedia('(max-width: 768px)').matches) { swipeStart = null; return; }
+            if (event.touches.length !== 1) { swipeStart = null; return; }
+            const touch = event.touches[0];
+            swipeStart = { x: touch.clientX, y: touch.clientY, target: event.target };
+        }, { passive: true });
+        document.addEventListener('touchcancel', () => { swipeStart = null; }, { passive: true });
+        document.addEventListener('touchend', event => {
+            const start = swipeStart;
+            swipeStart = null;
+            if (!start) return;
+            const touch = event.changedTouches[0];
+            if (!touch) return;
+            if (!swipeBackAllowed(start.x, touch.clientX - start.x, touch.clientY - start.y, start.target)) return;
+            const backControl = document.querySelector('.view.active [data-profile-back]:not([hidden])');
+            if (backControl) { backControl.click(); return; }
+            // Vue Spotify seulement : un détail visible d'abord, puis une
+            // fiche (playlist/album/artiste) ouverte après une recherche
+            // revient à cette recherche ; sinon la vue précédente.
+            if (document.getElementById('view-add_spotify')?.classList.contains('active')) {
+                if (this.spotifyExplorer?.hasVisibleDetail?.()) { this.spotifyExplorer.closeDetail(); return; }
+                if (this.spotifyExplorer?.restoreLastSearch?.()) return;
+            }
+            this.backFromView();
+        }, { passive: true });
+
+        // Croix d'effacement des recherches : vide le champ, invalide les
+        // requêtes en vol qui sinon repeupleraient, déclenche les re-rendus
+        // existants (événement input) et rend le focus ; jamais d'autre
+        // donnée effacée, jamais de submit.
+        document.querySelectorAll('[data-search-clear]').forEach(button => {
+            const input = document.getElementById(button.dataset.searchClear);
+            if (!input) return;
+            const sync = () => { button.hidden = !input.value; };
+            input.addEventListener('input', sync);
+            sync();
+            button.addEventListener('click', () => {
+                input.value = '';
+                this.invalidateActiveSearches(button.dataset.searchClear);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                sync();
+                input.focus();
+            });
+        });
+
         if (this.viewsContainer) {
             this.viewsContainer.addEventListener('scroll', () => this.updateMobileHeader(), { passive: true });
             window.addEventListener('resize', () => this.updateMobileHeader());
@@ -367,6 +432,9 @@ const App = {
         this.overlayPlayPause?.addEventListener('click', () => this.togglePlayback());
         this.playerSeek?.addEventListener('input', (e) => this.seekPlayer(Number(e.target.value)));
         this.miniPlayerProgress?.addEventListener('input', (e) => this.seekPlayer(Number(e.target.value)));
+        // Flux spécial : le seek part au relâchement (change), jamais par pixel.
+        this.playerSeek?.addEventListener('change', (e) => this.seekPlayer(Number(e.target.value), { commit: true }));
+        this.miniPlayerProgress?.addEventListener('change', (e) => this.seekPlayer(Number(e.target.value), { commit: true }));
 
         // Options
         document.getElementById('shuffle-mode').onchange = (e) => this.setShuffleMode(e.target.checked);
@@ -454,7 +522,10 @@ const App = {
                 renderLikeButtons: () => this.renderLikeButtons(),
                 showNotice: (message, isError = false) => this.showNotice(message, isError),
                 getCurrentUser: () => this.currentUser,
-                fetchExternalTracks: (query, sources) => this.collectExternalTracks(query, sources),
+                fetchExternalTracks: (query, sources, filter) => this.collectExternalTracks(query, sources, filter),
+                soundcloudArtistPhoto: (slug) => this.fetchSoundCloudArtistAvatar(slug),
+                openChannelProfile: (payload) => this.openYoutubeChannelHero(payload),
+                closeChannelProfile: () => this.closeYoutubeChannelProfile(),
                 applyTitleScrolling: (container) => this.applyTrackTitleScrolling(container),
                 releaseTitleScrolling: (container) => this.releaseTrackTitleScrolling(container)
             });
@@ -654,12 +725,22 @@ const App = {
         document.body.classList.toggle('mobile-header-condensed', shouldCondense);
     },
 
-    loadView(viewName, { activateSpotify = true, refreshLibrary = true } = {}) {
+    loadView(viewName, { activateSpotify = true, refreshLibrary = true, recordHistory = true } = {}) {
         if (this.currentUser?.role === 'admin' && !['admin', 'parametres'].includes(viewName)) {
             viewName = 'admin';
         }
         if (viewName === 'admin' && this.currentUser?.role !== 'admin') {
             viewName = 'accueil';
+        }
+
+        // Historique de navigation réel : la vue QUITTÉE est mémorisée (max 20,
+        // pas de doublon consécutif, jamais pendant un retour ni quand
+        // recordHistory est false, jamais une vue sans cible existante).
+        const previousView = document.querySelector('.view.active')?.id?.replace(/^view-/, '');
+        if (recordHistory && !this.viewHistoryBusy && previousView && previousView !== viewName
+            && document.getElementById(`view-${viewName}`)) {
+            this.viewHistory.push(previousView);
+            if (this.viewHistory.length > 20) this.viewHistory.shift();
         }
 
         this.closeSongActionMenu();
@@ -679,6 +760,80 @@ const App = {
         if (viewName === 'admin') this.fetchAdminData();
         if (viewName === 'add_spotify' && activateSpotify) this.spotifyExplorer?.activate();
         if (viewName === 'parametres' && this.currentUser?.role !== 'admin') this.spotifyExplorer?.refreshConnection();
+    },
+
+    // Retour à la vue précédente (swipe mobile) : sans re-requête pour les
+    // vues de recherche ; les vues de données (playlist/admin) peuvent
+    // s'actualiser. Pile vide → ne quitte jamais l'application.
+    backFromView() {
+        if (this.viewHistoryBusy) return false;
+        const target = this.viewHistory.pop();
+        if (!target) return false;
+        this.viewHistoryBusy = true;
+        try {
+            this.loadView(target, { activateSpotify: false, refreshLibrary: false, recordHistory: false });
+        } finally {
+            this.viewHistoryBusy = false;
+        }
+        return true;
+    },
+
+    // Retour depuis une fiche (bouton) : si la pile se termine déjà par la
+    // cible, la consommer (backFromView) ; sinon navigation sans empiler —
+    // la pile ne grossit jamais pendant un retour.
+    returnToView(target) {
+        if (this.viewHistoryBusy) return false;
+        const last = Array.isArray(this.viewHistory)
+            ? this.viewHistory[this.viewHistory.length - 1] : undefined;
+        if (last === target) return this.backFromView();
+        this.viewHistoryBusy = true;
+        try {
+            this.loadView(target, { activateSpotify: false, refreshLibrary: false, recordHistory: false });
+        } finally {
+            this.viewHistoryBusy = false;
+        }
+        return true;
+    },
+
+    // Croix d'effacement : au-delà de l'invalidation, les résultats et les
+    // états de chargement disparaissent ; seuls les états de recherche sont
+    // touchés (filtres/options/cible d'import, disponibilités conservées).
+    invalidateActiveSearches(inputId) {
+        if (inputId === 'library-search') {
+            this.librarySearchRevision = (this.librarySearchRevision || 0) + 1;
+            // L'aperçu « recherche titres » s'efface seulement si aucune
+            // playlist n'est ouverte (un aperçu réel reste affiché).
+            if (this.previewedPlaylist == null) this.resetPlaylistPreview?.();
+            return;
+        }
+        if (inputId === 'query_sc') {
+            // Disponibilité/état conservés : requête en vol invalidée,
+            // résultats et statut effacés.
+            if (this.soundcloudSearchState) this.soundcloudSearchState.request += 1;
+            const results = document.getElementById('results-sc');
+            if (results) {
+                results.classList.remove('is-profile');
+                results.replaceChildren();
+                this.releaseTrackTitleScrolling(results);
+            }
+            const status = document.getElementById('soundcloud-status');
+            if (status) status.textContent = '';
+            return;
+        }
+        if (inputId === 'query_yt') {
+            this.youtubeSearchSeq = (this.youtubeSearchSeq || 0) + 1;
+            const results = document.getElementById('results-yt');
+            if (results) {
+                results.classList.remove('channel-profile-open');
+                results.innerHTML = '<div class="youtube-empty"><span aria-hidden="true">♫</span><h2>La musique commence ici</h2><p>Recherche un morceau ou une playlist pour commencer.</p></div>';
+                this.releaseTrackTitleScrolling(results);
+            }
+            return;
+        }
+        if (inputId === 'playlist-search') return; // filtrage local, re-rendu par l'input
+        // Recherche unifiée : requête annulée + résultats/chargement effacés.
+        this.spotifyExplorer?.clearSearch?.();
+        this.resetUnifiedSearch?.();
     },
 
     // --- APPELS API ---

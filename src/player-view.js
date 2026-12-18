@@ -280,12 +280,85 @@ export const playerView = {
         }
     },
 
-    seekPlayer(position) {
+    seekPlayer(position, { commit = false } = {}) {
         this.crossfade?.cancel();
         const player = this.activeAudioPlayer();
-        if (!player || !Number.isFinite(player.duration)) return;
-        player.currentTime = Math.max(0, Math.min(position - (this.currentSpecialStream?.startPosition || 0), player.duration));
+        if (!player) return;
+        const offset = this.currentSpecialStream?.startPosition || 0;
+        const relativeTarget = position - offset;
+        // La cible RELATIVE doit tomber dans un range seekable réel (jamais
+        // supposé) ; sinon, flux spécial → POST unique au commit (change),
+        // jamais à l'input par pixel.
+        let nativeSeekable = false;
+        try {
+            for (let index = 0; index < (player.seekable?.length || 0); index++) {
+                if (relativeTarget >= player.seekable.start(index)
+                    && relativeTarget <= player.seekable.end(index)) {
+                    nativeSeekable = true;
+                    break;
+                }
+            }
+        } catch { nativeSeekable = false; }
+        if (this.currentSpecialStream && !nativeSeekable) {
+            if (!commit) {
+                // Scrubbing : la cible est stockée en prévisualisation (les
+                // jauges la gardent, timeupdate n'écrase plus) — pas de POST.
+                this.streamSeekPreview = { stream: this.currentSpecialStream, position };
+                return;
+            }
+            const preview = this.streamSeekPreview;
+            if (preview && preview.stream !== this.currentSpecialStream) return;
+            this.streamSeekPreview = null;
+            void this.seekSpecialStream(preview?.position ?? position);
+            return;
+        }
+        this.streamSeekPreview = null;
+        if (!Number.isFinite(player.duration)) return;
+        player.currentTime = Math.max(0, Math.min(relativeTarget, player.duration));
         this.syncStateFromAudio(true);
+    },
+
+    // Seek du flux spécial : la route serveur réutilise la source confirmée
+    // du flux courant (aucun track/URL client), la durée confirmée arrive
+    // dans la réponse (barre stable) ; garde compte/génération/identité,
+    // une seule requête en vol, refus → ancien flux conservé + notice.
+    async seekSpecialStream(position) {
+        const stream = this.currentSpecialStream;
+        if (!stream || this.streamSeekPending || this.nextSongLoading) return;
+        const total = Number.isFinite(stream.durationSeconds) && stream.durationSeconds > 0
+            ? stream.durationSeconds : null;
+        if (!total) return;
+        const target = Math.max(0, Math.min(Number(position) || 0, total - 0.1));
+        const current = this.playerState.currentTime || 0;
+        if (Math.abs(current - target) < 0.5) return;
+        const playing = Boolean(this.activeAudioPlayer?.() && !this.activeAudioPlayer().paused);
+        const ownerId = this.currentUser?.id ?? null;
+        const generation = this.accountPlaybackGeneration || 0;
+        // Le verrou porte l'ancien flux : les événements error/ended de CE
+        // flux (détruit par le serveur pendant la requête) sont supprimés ;
+        // le nouveau flux, lui, n'est jamais concerné.
+        this.streamSeekPending = stream;
+        try {
+            const data = await this.apiFetch(`/audio/${encodeURIComponent(stream.id)}/seek`, 'POST', { position: target });
+            const stale = this.currentSpecialStream !== stream
+                || (this.currentUser?.id ?? null) !== ownerId
+                || (this.accountPlaybackGeneration || 0) !== generation;
+            // Réponse périmée : le nouveau flux (serveur) ne doit pas rester orphelin.
+            if (stale) {
+                if (data?.stream_id) void this.apiFetch(`/audio/${data.stream_id}/stop`, 'POST', { reason: 'seek_stale' }).catch(() => {});
+                return;
+            }
+            if (data?.mode === 'special_stream') {
+                await this.startSpecialPlayback(data, { playing });
+            } else {
+                this.showNotice('Impossible de changer la position.', true);
+            }
+        } catch {
+            // Refus/erreur : l'ancien flux est conservé, notice discrète.
+            this.showNotice('Impossible de changer la position. Réessaie dans un instant.', true);
+        } finally {
+            this.streamSeekPending = null;
+        }
     },
 
     formatPlayerTime(seconds) {
@@ -299,32 +372,51 @@ export const playerView = {
         const currentTime = this.playerState.currentTime || 0;
         const duration = this.playerState.duration || 0;
         const durationFinite = Number.isFinite(duration) && duration > 0;
-        const progress = durationFinite ? Math.min(100, (currentTime / duration) * 100) : 0;
+        // Prévisualisation de seek (scrubbing sur flux) : les deux jauges
+        // affichent la cible tant que le flux est le même — timeupdate ne
+        // remet plus l'ancienne position.
+        const preview = this.streamSeekPreview;
+        const previewActive = preview && preview.stream === this.currentSpecialStream
+            && Number.isFinite(preview.position);
+        const displayedTime = previewActive ? Math.max(0, preview.position) : currentTime;
+        const progress = durationFinite ? Math.min(100, (displayedTime / duration) * 100) : 0;
         if (this.miniPlayerProgress) {
             // Range natif en secondes, comme le grand lecteur; max/valeur
-            // restent des entiers HTML valides, et le seek exige une durée
-            // finie et un flux réellement seekable. La jauge reste lisible
-            // même désactivée.
-            const seekable = Boolean(this.activeAudioPlayer?.()?.seekable?.length);
+            // restent des entiers HTML valides. Le seek exige une durée finie,
+            // plus un flux réellement seekable — ou un flux spécial dont la
+            // durée totale a été publiée (seek via la route serveur). La jauge
+            // reste lisible même désactivée.
+            const player = this.activeAudioPlayer?.();
+            const seekable = Boolean(player?.seekable?.length)
+                || Boolean(this.currentSpecialStream && durationFinite);
             this.miniPlayerProgress.max = String(durationFinite ? duration : 100);
-            this.miniPlayerProgress.value = String(durationFinite ? Math.max(0, Math.min(currentTime, duration)) : 0);
+            this.miniPlayerProgress.value = String(durationFinite ? Math.max(0, Math.min(displayedTime, duration)) : 0);
             this.miniPlayerProgress.disabled = !(durationFinite && seekable);
             this.miniPlayerProgress.style.setProperty('--mini-player-progress', `${progress}%`);
             if (durationFinite) {
                 this.miniPlayerProgress.setAttribute('aria-valuetext',
-                    `${this.formatPlayerTime(currentTime)} sur ${this.formatPlayerTime(duration)}`);
+                    `${this.formatPlayerTime(displayedTime)} sur ${this.formatPlayerTime(duration)}`);
             } else {
                 this.miniPlayerProgress.removeAttribute('aria-valuetext');
             }
         }
         if (this.playerSeek) {
+            // Deux jauges : le seek reste désactivé tant que le flux n'est
+            // pas réellement seekable (relais sans durée/range) ; valeur 0
+            // quand la durée est inconnue, comme la mini jauge — et la
+            // prévisualisation de scrubbing est affichée.
+            const player = this.activeAudioPlayer?.();
+            const seekable = Boolean(player?.seekable?.length)
+                || Boolean(this.currentSpecialStream && durationFinite);
             this.playerSeek.max = String(duration || 100);
-            this.playerSeek.value = String(Math.min(currentTime, duration || 100));
-            this.playerSeek.disabled = duration <= 0;
+            this.playerSeek.value = String(durationFinite ? Math.min(displayedTime, duration) : 0);
+            this.playerSeek.disabled = !(durationFinite && seekable);
             this.playerSeek.style.setProperty('--player-progress', `${progress}%`);
         }
-        if (this.playerCurrentTime) this.playerCurrentTime.innerText = this.formatPlayerTime(currentTime);
-        if (this.playerDuration) this.playerDuration.innerText = this.formatPlayerTime(duration);
+        if (this.playerCurrentTime) this.playerCurrentTime.innerText = this.formatPlayerTime(displayedTime);
+        // Total inconnu (flux sans durée extraite) : tiret, jamais une valeur inventée.
+        if (this.playerDuration) this.playerDuration.innerText = durationFinite
+            ? this.formatPlayerTime(duration) : '—';
         this.updateLyricsProgress?.();
     },
 

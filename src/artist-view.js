@@ -55,10 +55,16 @@ export const artistView = {
                 event.stopImmediatePropagation();
                 this.closeNowPlaying();
                 this.closeQueueDrawer();
+                // Provenance : la recherche générale (add_spotify) active
+                // AVANT toute navigation fait revenir aux résultats unifiés ;
+                // depuis le profil lui-même, la provenance est héritée (jamais
+                // « dédiée » par accident).
+                const fromUnified = document.getElementById('view-add_spotify')?.classList.contains('active')
+                    || this.soundcloudProfileProvenance === 'unified';
                 if (!document.getElementById('view-add_soundcloud')?.classList.contains('active')) {
                     this.loadView('add_soundcloud');
                 }
-                void this.openSoundCloudArtistProfile(soundcloudButton.dataset.soundcloudArtistUrl || '');
+                void this.openSoundCloudArtistProfile(soundcloudButton.dataset.soundcloudArtistUrl || '', { fromUnified });
                 return;
             }
             const button = event.target.closest('[data-track-artist]');

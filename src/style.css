@@ -971,6 +971,77 @@ li:hover {
   border: 1px solid transparent;
 }
 
+/* Variante fiches artiste (YT/SC) : pas d'album ni de durée — actions en
+   dernière colonne ; cover carrée 46px comme la rangée Spotify. :is() donne
+   la spécificité d'un id : ces règles battent toujours les variantes mobiles
+   des cartes ordinaires (.video-card.track-card etc.) et ne sortent JAMAIS
+   des fiches (les résultats ordinaires gardent leurs grilles). */
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  min-height: 58px;
+  padding: 6px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid transparent;
+}
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card > img,
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card > .soundcloud-artwork,
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card > .soundcloud-artwork-placeholder {
+  width: 46px;
+  height: 46px;
+  max-height: none;
+  aspect-ratio: 1;
+  border-radius: 6px;
+  object-fit: cover;
+  background: var(--bg-active);
+}
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card .youtube-card-copy { padding: 0; }
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card .youtube-card-actions {
+  padding: 0;
+  grid-column: auto;
+  width: auto;
+  margin: 0;
+}
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card .import-youtube-playlist {
+  grid-column: auto;
+  width: auto;
+  margin: 0;
+}
+/* Titre : gabarit de rangée Spotify (reset marge/padding du titre carte). */
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 700;
+}
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card .youtube-channel {
+  margin-top: 2px;
+  font-size: 12px;
+}
+/* Survol rangé (pas de saut de carte) ; actions Spotify 36px au-delà du
+   mobile — 44px conservés sur mobile (3 actions SC = 144px, tiennent à 320px). */
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card:hover {
+  transform: none;
+  background: var(--bg-active);
+  border-color: #444;
+}
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card .youtube-card-actions .song-like,
+:is(#results-sc.is-profile, .youtube-channel-cards) .video-card .youtube-options {
+  width: 44px;
+  height: 44px;
+  font-size: 20px;
+}
+@media (min-width: 769px) {
+  :is(#results-sc.is-profile, .youtube-channel-cards) .video-card .youtube-card-actions .song-like,
+  :is(#results-sc.is-profile, .youtube-channel-cards) .video-card .youtube-options {
+    width: 36px;
+    height: 36px;
+  }
+}
+
 .spotify-track-actions {
   display: flex;
   gap: 4px;
@@ -1087,12 +1158,9 @@ li:hover {
   position: relative;
 }
 
-/* Cartes morceaux YouTube et SoundCloud : le même gabarit YouTube — visuel
-   16/9 en haut (.video-card img), titre/artiste dessous, actions ♡/⋯ en bas.
-   La carte SoundCloud n'est cliquable que si la lecture est possible. */
-.video-card.soundcloud-card {
-  cursor: default;
-}
+/* Carte SoundCloud jouable : affordance de clic (le curseur reste flèche
+   quand la lecture est désactivée — opt-in serveur respecté). */
+.video-card.soundcloud-card.soundcloud-card-clickable { cursor: pointer; }
 
 .soundcloud-card > .soundcloud-artwork,
 .soundcloud-card > .soundcloud-artwork-placeholder {
@@ -2926,6 +2994,10 @@ li:hover {
   margin: 16px 0 8px;
 }
 .library-toolbar label { display: grid; gap: 6px; min-width: 0; flex: 1 1 180px; }
+/* Champ bibliothèque (label + champ + croix) : mêmes propriétés que l'ancien
+   label ; le span interne reste pleine largeur. */
+.library-search-field { display: grid; gap: 6px; min-width: 0; flex: 1 1 180px; }
+.library-search-field .search-field-wrap { width: 100%; }
 .library-toolbar input, .library-toolbar select, .sleep-timer-controls select {
   box-sizing: border-box;
   width: 100%;
@@ -2961,7 +3033,7 @@ li:hover {
   #playlists-container { overflow: visible; }
   .playlist-preview-panel { border-left: 0; border-top: 1px solid #333; padding: 16px 0 0; }
   .library-toolbar { grid-template-columns: minmax(0, 1fr) auto; }
-  .library-toolbar label:first-child { grid-column: 1 / -1; }
+  .library-search-field { grid-column: 1 / -1; }
 }
 @media (max-width: 600px) {
   #playlists-container .playlist-selection-item { gap: 8px; padding: 8px; }
@@ -2973,7 +3045,7 @@ li:hover {
   #playlist-selection-form.is-multi-select .library-row-actions { width: 100%; }
   .library-toolbar > button { width: 100%; min-height: 44px; }
   .library-toolbar { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .library-toolbar label:first-child { grid-column: 1 / -1; }
+  .library-search-field { grid-column: 1 / -1; }
   .library-toolbar label { font-size: 0.85rem; }
 }
 
@@ -3317,6 +3389,99 @@ li:hover {
    héros Spotify ; les avatars/profiles remplissent la couverture. */
 .soundcloud-profile-header,
 .youtube-channel-hero { grid-column: 1 / -1; }
+
+/* Profil SoundCloud : grille à une colonne pleine largeur (héros et section
+   Titres), comme une fiche Spotify ; l'en-tête de recherche (formulaire déjà
+   désactivé) s'efface pendant la fiche et revient au retour — tout est
+   piloté par la classe .is-profile. */
+#results-sc.is-profile { grid-template-columns: minmax(0, 1fr); }
+#view-add_soundcloud:has(#results-sc.is-profile) .youtube-header > *:not(#soundcloud-status) { display: none; }
+#view-add_soundcloud:has(#results-sc.is-profile) .youtube-header {
+  padding: 0;
+  margin-bottom: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+/* Statut vide masqué ; chargement/erreur/vide (texte réel) restent visibles. */
+#view-add_soundcloud:has(#results-sc.is-profile) #soundcloud-status:empty { display: none; }
+
+/* Artistes dérivés dans la recherche unifiée : avatar réel rond (YouTube) /
+   placeholder qui grandit (SoundCloud) ; la fiche chaîne peut s'ouvrir dans
+   le conteneur unifié — mêmes gardes que la vue dédiée. */
+.spotify-entity-card .youtube-artist-avatar {
+  width: min(100%, 96px);
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 50%;
+  background: var(--bg-active);
+}
+.spotify-entity-card .soundcloud-avatar-wrap {
+  display: flex;
+  width: min(100%, 96px);
+  aspect-ratio: 1;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 50%;
+}
+.spotify-entity-card .soundcloud-avatar-wrap img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+}
+.spotify-entity-card .soundcloud-avatar-placeholder { width: 100%; height: 100%; font-size: 22px; }
+.spotify-results.channel-profile-open:has(> .youtube-channel-hero) > *:not(.youtube-channel-hero) { display: none; }
+
+/* Fiche chaîne YouTube : la vue remplace les résultats de recherche
+   (conservés dans le DOM pour le retour) ; les titres de la chaîne vivent
+   dans la grille sous le héros. */
+.results-grid.channel-profile-open:has(> .youtube-channel-hero) > *:not(.youtube-channel-hero) { display: none; }
+.youtube-channel-hero .youtube-channel-tracks { grid-column: 1 / -1; margin-top: 6px; }
+
+/* Croix d'effacement des recherches : bouton discret dans le champ (type
+   button, jamais soumis), masqué quand le champ est vide. */
+.search-field-wrap { position: relative; display: flex; flex: 1 1 auto; min-width: 0; }
+/* Assez spécifique pour battre .spotify-search-form input[type=search],
+   .main input[type=search] et .youtube-search-field input (égalité puis
+   ordre du fichier : ce bloc est en fin de feuille). */
+.search-field-wrap > input[type="search"] { flex: 1 1 auto; width: 100%; min-width: 0; padding-right: 40px; }
+.search-field-wrap > input[type="text"] { flex: 1 1 auto; width: 100%; min-width: 0; padding-right: 40px; }
+#playlist-search { padding-right: 40px; }
+/* Croix fantôme impossible : masquée aussi quand le champ est vide (y compris
+   vidage programmatique sans événement) ; le × natif WebKit est retiré. */
+.search-field-wrap:has(input:placeholder-shown) .search-clear { display: none !important; }
+.search-field-wrap input[type="search"]::-webkit-search-cancel-button,
+.search-field-wrap input[type="search"]::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.search-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 4px;
+}
+.search-clear:hover, .search-clear:focus-visible { color: var(--text-main); }
+/* Champ bibliothèque : label + champ empilés (la croix est hors du label). */
+.library-search-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+
+/* Fiche chaîne ouverte dans la vue DÉDIÉE seulement : le gros header de
+   recherche s'efface quand la fiche est réellement présente (enfant
+   direct) ; le retour le rétablit. La recherche GÉNÉRALE garde toujours son
+   champ/filtres/Sources visibles (décision : pas de masquage unifié) ; les
+   pages dédiées restent accessibles via Paramètres > Recherches par service. */
+#view-add_youtube:has(#results-yt.channel-profile-open > .youtube-channel-hero) > .youtube-header { display: none; }
 .soundcloud-profile-header .spotify-hero-cover,
 .youtube-channel-hero .spotify-hero-cover { aspect-ratio: 1; flex: none; }
 .soundcloud-profile-header .spotify-hero-cover.soundcloud-avatar-wrap img,

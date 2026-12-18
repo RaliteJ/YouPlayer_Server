@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=20261217-mobile-style">
+  <link rel="stylesheet" href="style.css?v=20261218-back-clear-review">
 </head>
 <body class="auth-required">
 <section id="auth" class="auth auth-screen">
@@ -24,14 +24,14 @@
     </label>
     <label>
       Nom d'utilisateur
-      <input name="username" autocomplete="username" required minlength="3" maxlength="32">
+      <input name="username" id="login-pseudo" autocomplete="username" required minlength="3" maxlength="32">
     </label>
     <label>
       Mot de passe
-      <input name="password" type="password" autocomplete="current-password" required>
+      <input name="password" id="login-password" type="password" autocomplete="current-password" required>
     </label>
     <button type="submit" class="btn-primary">Connexion</button>
-    <p id="auth-error" class="form-error error-msg" role="alert" style="display:none"></p>
+    <p id="login-error" class="form-error error-msg" role="alert" style="display:none"></p>
   </form>
  </section>
 <div id="app-notice" class="app-notice" role="status" aria-live="polite" hidden></div>
@@ -53,7 +53,13 @@
       <section id="view-accueil" class="view active">
         <h1>Ma bibliothèque</h1>
         <div class="library-toolbar">
-          <label>Rechercher dans ma bibliothèque<input id="library-search" type="search" placeholder="Titre, artiste ou playlist…" autocomplete="off"></label>
+          <div class="library-search-field">
+            <label for="library-search">Rechercher dans ma bibliothèque</label>
+            <span class="search-field-wrap">
+              <input id="library-search" type="search" placeholder="Titre, artiste ou playlist…" autocomplete="off">
+              <button type="button" class="search-clear" data-search-clear="library-search" aria-label="Effacer la recherche" hidden>×</button>
+            </span>
+          </div>
           <button id="library-search-tracks" type="button" class="btn-small">Chercher les titres</button>
           <label>Trier<select id="library-sort"><option value="recent">Dernières écoutes</option><option value="name">Nom</option><option value="count">Nombre de titres</option></select></label>
           <button id="library-rediscover" type="button" class="btn-small">Surprends-moi</button>
@@ -99,7 +105,10 @@
         <div class="playlist-view-layout">
           <div class="playlist-column">
             <div class="search-filter-container">
-              <input type="text" id="playlist-search" placeholder="Rechercher dans cette playlist...">
+              <span class="search-field-wrap">
+                <input type="text" id="playlist-search" placeholder="Rechercher dans cette playlist...">
+                <button type="button" class="search-clear" data-search-clear="playlist-search" aria-label="Effacer la recherche" hidden>×</button>
+              </span>
             </div>
             <ul id="playlist-list"></ul>
           </div>
@@ -120,7 +129,10 @@
         <div id="spotify-explorer" class="spotify-explorer">
           <div class="spotify-topbar">
             <form class="spotify-search-form" data-spotify-search-form>
-              <input data-spotify-search-input type="search" aria-label="Rechercher sur Spotify, YouTube et SoundCloud" placeholder="Un titre, un artiste, un album ou une playlist…" autocomplete="off">
+              <span class="search-field-wrap">
+                <input id="unified-search-input" data-spotify-search-input type="search" aria-label="Rechercher sur Spotify, YouTube et SoundCloud" placeholder="Un titre, un artiste, un album ou une playlist…" autocomplete="off">
+                <button type="button" class="search-clear" data-search-clear="unified-search-input" aria-label="Effacer la recherche" hidden>×</button>
+              </span>
               <select data-spotify-search-filter class="spotify-search-filter" aria-label="Type de résultat">
                 <option value="all" selected>Tout</option>
                 <option value="tracks">Titres</option>
@@ -180,7 +192,10 @@
           <form id="youtube-search-form" class="youtube-search" role="search">
             <label for="query_yt">Rechercher sur YouTube</label>
             <div class="youtube-search-field">
-              <input type="search" id="query_yt" placeholder="Un artiste, un titre…" autocomplete="off" required>
+              <span class="search-field-wrap">
+                <input type="search" id="query_yt" placeholder="Un artiste, un titre…" autocomplete="off" required>
+                <button type="button" class="search-clear" data-search-clear="query_yt" aria-label="Effacer la recherche" hidden>×</button>
+              </span>
               <select id="youtube-search-filter" aria-label="Type de recherche YouTube">
                 <option value="all" selected>Tout</option>
                 <option value="video">Titres</option>
@@ -204,7 +219,10 @@
           <form id="soundcloud-search-form" class="youtube-search" role="search">
             <label for="query_sc">Rechercher sur SoundCloud</label>
             <div class="youtube-search-field">
-              <input type="search" id="query_sc" placeholder="Un titre, un artiste…" maxlength="120" autocomplete="off" required disabled>
+              <span class="search-field-wrap">
+                <input type="search" id="query_sc" placeholder="Un titre, un artiste…" maxlength="120" autocomplete="off" required disabled>
+                <button type="button" class="search-clear" data-search-clear="query_sc" aria-label="Effacer la recherche" hidden>×</button>
+              </span>
               <button type="submit" id="btn-search-sc" class="btn-primary" disabled>Rechercher</button>
             </div>
           </form>
