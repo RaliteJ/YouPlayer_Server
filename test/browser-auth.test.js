@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
+// Constante partagée du geste retour (bande de bord gauche, mobile).
+import { SWIPE_BACK_EDGE_PX } from '../src/track-gestures.js';
 
 const require = createRequire(new URL('../src/package.json', import.meta.url));
 const { default: puppeteer } = await import(require.resolve('puppeteer'));
@@ -1369,9 +1371,12 @@ test('YouTube results play on click, queue on swipe and open the playlist form f
 		await page.waitForFunction(() => window.queued.length === 2 && !window.fixtureApp.queueEditPromise);
 		assert.deepEqual(await page.evaluate(() => [window.played, Number(window.fixtureApp.currentId), window.fixtureApp.lecteur.paused]), [[0], 0, false]);
 		const cdp = await page.createCDPSession();
-		await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+		// Le tactile part hors de la bande de bord gauche (réservée au retour
+		// mobile) ; le balayage souris de la carte, lui, reste à x.
+		const touchX = Math.max(x, SWIPE_BACK_EDGE_PX + 10);
+		await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: touchX, y }] });
 		for (let dx = 20; dx <= 100; dx += 20) {
-			await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx, y }] });
+			await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: touchX + dx, y }] });
 		}
 		await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 		await page.waitForFunction(() => window.queued.length === 3 && !window.fixtureApp.queueEditPromise);
@@ -3158,7 +3163,9 @@ test('SoundCloud covers: bounded square cards, real persist chain, legacy previe
 		assert.ok(box.height > 0, 'the card visual renders with height');
 
 		// Chaîne réelle du nouveau titre : modal, ajout, JSON persisté.
-		await page.click('.soundcloud-card .youtube-options');
+		// Le bouton ⋯ porte `.soundcloud-options` (le ▶ partage la dimension
+		// de `.youtube-options` — cibler le vrai menu).
+		await page.click('.soundcloud-card .soundcloud-options');
 		await page.waitForSelector('.song-action-menu [data-action="add"]');
 		await page.click('.song-action-menu [data-action="add"]');
 		await page.waitForSelector('#modal-playlist-select option[value="sc-e2e-new.json"]');
