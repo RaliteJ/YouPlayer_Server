@@ -1,0 +1,240 @@
+# Journal des changements front (pm_server)
+
+Branche `dufourtheo/main`. Références utilisateur : `index_test.html` / `style_test.css` (look simple façon Spotify, palette violet `#8b5cf6` / cyan `#22d3ee` sur fond sombre). Aucune modification de la connexion, des IDs/hooks JS ou du JavaScript ; aucun changement CSP.
+
+## 2026-12-13 — Correctif connexion et structure (correctif précédent, historique)
+
+- **Blocage booting réparé** : `body` initial repassé à `auth-required` (fin du `booting` permanent qui rendait la page invisible) ; le login initial est de nouveau visible.
+- **Raccord des sélecteurs HTML/erreur** : la page d'auth porte les classes des deux mondes (`auth auth-screen`, `auth-panel auth-card`) et l'erreur `auth-error` + `error-msg`, sans changer le JavaScript.
+- **Formulaire admin en double supprimé** : un seul panneau « Configuration locale » (`admin-config-form`), sans changement CSP.
+- **Recherche unifiée** : la vue `add_spotify` est la recherche principale (Spotify + YouTube + SoundCloud, résultats façon Spotify) ; liens « Rechercher sur YouTube » / « Rechercher sur SoundCloud » sous Paramètres (`Recherches par service`).
+
+## 2026-12-14 — Revue nav et mise en page
+
+- **Nav principale** : `Rechercher` juste après Bibliothèque ; icônes SVG inline `aria-hidden` dimensionnées en règle commune (`.menu a svg` : 20px, `fill: currentColor`) ; labels Bibliothèque / Rechercher / En cours / Paramètres / Admin.
+- **Rangement** : `Mes fichiers` dans Paramètres avant « Recherches par service » ; `session-box` dans Paramètres, hors `.settings-list` (visible aussi en mode management-only, IDs conservés).
+- **Mobile (media 768px, en place, remplacé — pas empilé)** : nav en bas **dans le flux flex** — `.main { min-height: 0 }` puis `.sidebar { order: 1; flex-shrink: 0 }`, pas de `position: fixed`, pas de padding compensatoire ; safe area bas (`env(safe-area-inset-bottom)`), cibles 44px (`.menu a { min-height: 44px }`).
+- **Anciennes règles mobile retirées** : sidebar-header, logo centré, session/menu/actions-add en header, transitions et `body.mobile-header-condensed` (elles masquaient la session déplacée dans Paramètres) ; `.actions-add` retiré du DOM et du CSS (desktop + mobile).
+- **Desktop** : `.main { min-width: 0 }` + dégradé violet léger du prototype ; nav compacte (fond `#0a0b0e`, item actif `#1d2028`) ; couleurs du lecteur conservées (`#0a0b0e`, boutons contrastés).
+- **Cache** : CSS versionné `?v=20261214-nav-review`.
+
+## 2026-12-14 — Recherche mélangée (suite)
+
+- **Liste « Titres » réellement mélangée** : plus de sections par fournisseur — les cartes YouTube et SoundCloud entrelacent les rangées Spotify en round-robin (Spotify → YouTube → SoundCloud, ordre de chaque service) directement dans `[data-spotify-results]`.
+- **Pastille source par résultat** : `.source-badge` (Spotify vert, YouTube rouge, SoundCloud orange) ajoutée à chaque carte/rangée de la liste mélangée uniquement.
+- **Déduplication** : un titre externe identique (titre + artiste normalisés) à un titre Spotify listé n'est pas dédoublé en tête.
+- **Pannes indépendantes** : collecte des 3 services en parallèle (`Promise.all` + catch par service) ; échec reporté dans le statut compact (`data-spotify-status`), Spotify jamais masqué.
+- **Architecture** : `app.js` passe `fetchExternalTracks` / `applyTitleScrolling` à `createSpotifyExplorer` (double écouteur submit supprimé) ; `discovery-view.js` : `searchOtherMusicProviders` remplacé par `collectExternalTracks` (collecte en mémoire, aucun DOM fournisseur, aucun observateur laissé sur un conteneur temporaire) ; les cartes gardent leurs actions (lecture/like/menu/swipe) via les producteurs existants.
+- **DOM** : bloc `#unified-search-results` (sections YouTube/SoundCloud) supprimé ; garde compte/navigation conservée (`unifiedSearchState`).
+- **Cache** : CSS versionné `?v=20261214-unified-mixed`.
+
+## 2026-12-14 — Revue recherche mélangée
+
+- **Section Titres unique toujours présente en mixte** (`.spotify-track-list` forcée même si Spotify renvoie 0 titre ou échoue) ; compte de section retiré en mixte ; « Meilleurs résultats » ne répète plus les titres (playlists seulement).
+- **Déduplication par texte retirée** (elle masquait des versions par service).
+- **Pastilles en flux** : badges dans `.spotify-track-main` / `.youtube-card-copy` (plus d'enfant de grille) ; pastille Spotify sur toutes les cartes de recherche (y compris filtres Artistes/Playlists), pas sur détails/imports ; style de liste appliqué même Spotify seul.
+- **runSearch** : extraction `fetchSpotifySearch` (bridge + repli public) ; échec Spotify attrapé uniquement en mixte (`data={}` + « Spotify indisponible ») ; recherche obsolète : ni rendu ni statut d'erreur tardif.
+- **Collecte (discovery)** : `isCurrent` vérifié pour chaque collecte ; garde du clic SoundCloud réduite au compte (carte jouable après retour d'une autre vue) ; « Aucun résultat SoundCloud » retiré quand la liste mixte a des titres.
+- **Observateur** : clé stable `els.results` (applyTitleScrolling après remplacement) ; `releaseTitleScrolling` appelé au reset de l'explorer (navigation/déconnexion) — pas de fuite par liste détachée.
+- **Cache** : CSS versionné `?v=20261214-mixed-review`.
+
+## 2026-12-14 — Retouche finale mixed
+
+- **`renderSearch(data, filter, external, mixedMode)`** : mode mixte explicite — forceList/topCards sans titres/pastille/compte et `mixExternalIntoTitles` uniquement en mixte ; hors mixte, rendu et statut inchangés (tests existants préservés).
+- **`mixExternalIntoTitles`** : pastille Spotify retirée (doublon — `renderTrackRows(sourceBadge)` la porte déjà) ; liste vide → « Aucun titre trouvé » dans la liste commune.
+- **`runSearch`** : statut compact = pannes réelles ; « Aucun résultat… » d'un fournisseur masqué quand la liste mixte a des titres (la branche dédiée reste dans `discovery-view.js`, hors périmètre de ce tour — édition refusée `Permission denied`).
+- **`app.js`** : `releaseTitleScrolling: (container) => this.releaseTrackTitleScrolling(container)` injecté dans l'explorer.
+
+## 2026-12-14 — Sélecteur de sources (recherche principale)
+
+- **Sources** : menu natif `details/summary` « Sources » avant le bouton du formulaire — cases Spotify/YouTube/SoundCloud cochées par défaut (fieldset vertical, accessible, compact à côté du champ, adapté mobile).
+- **Le DOM est la seule source de vérité** : les cases sont lues au submit (`els.searchForm.querySelectorAll('[data-provider]:checked')`) ; sans contrôles (tests, usage légué) → comportement historique. Aucune sélection → « Sélectionne au moins une source. » et zéro requête ; le submit précédent en vol est invalidé par les gardes existantes.
+- **Zéro requête pour un service décoché** : Spotify (`fetchSpotifySearch` sauté, pas de faux « indisponible ») ; YouTube/SoundCloud (`collectExternalTracks(query, sources)` — pas de `/soundcloud/status` ni `/search` si décoché).
+- **Filtres** : Spotify décoché → Artistes/Playlists repassés à « Tout » et options désactivées (pas de recherche auto au change).
+- **Mode mixte conservé** (pastilles, liste commune) même avec une seule source ; tous les titres Spotify déjà récupérés participent au mélange (pas de slice avant).
+
+## 2026-12-14 — Pastilles source en point
+
+- Les pastilles deviennent un **point coloré 9px** (vert Spotify / rouge YouTube / orange SoundCloud) ; le texte source reste dans le DOM (identification conservée pour les lecteurs d'écran) et un `title="Source : …"` natif l'annonce au survol (`pointer-events` rétabli).
+- Alignement : `margin-left` léger sur la pastille dans les rangées ; le tooltip natif remplace l'ancien texte visible.
+- **Cache** : CSS versionné `?v=20261214-source-dots`.
+- **Déduplication par titre normalisé** (casse/accents/espaces) dans l'ordre du mélange — première version gardée ; **10 titres initiaux** + bouton compact « Afficher plus de titres » (tranches de 10, caché à épuisement, nœuds/listeners réutilisés).
+- **Cache** : CSS versionné `?v=20261214-provider-sources`.
+
+## 2026-12-14 — Héros profils et panneau détail
+
+- **Playlist (route + front)** : les métadonnées réelles (nom, couverture, propriétaire) transitent par `getSpotifyPlaylistTracksPage`/`playlistV2` ; le front affiche le vrai nom, la vraie pochette, sinon « Playlist Spotify » (fini le libellé technique `spotify-playlist`).
+- **Profils SoundCloud / YouTube** : mêmes classes héros que Spotify (couverture/copy/actions) ; la chaîne YouTube expose un profil interne (nom, vignette de chaîne, « Ouvrir la chaîne »), retour aux résultats conservé.
+- **Panneau détail** : caché par défaut, réservé aux fiches de titre ; la grille ne réserve plus de colonne vide.
+- **Cache** : CSS versionné `?v=20261214-profile-hero`.
+
+## 2026-12-17 — Répartition desktop en pourcentages
+
+- **`.spotify-layout`** : la colonne fixe 280px devient une répartition **75/25 de la largeur disponible** (`minmax(0, 3fr) minmax(0, 1fr)`, gap 16px déduit) ; pleine largeur sans fiche et media queries existantes inchangées.
+
+## 2026-12-17 — Raccourci « Mes playlists » (sidebar desktop)
+
+- **Sous le menu desktop** : liste compacte des playlists (pochette 32px, titre, compte, ★ épinglées en premier via `orderLibrary` — la recherche du champ bibliothèque n'y filtre jamais) ; scroll interne, nav cédant sa hauteur ; **barre mobile inchangée**.
+- **Comportement** : clic → `loadView('accueil', { refreshLibrary: false })` puis `openPlaylistPreview` (ouvre, ne lit jamais ; déjà sur accueil → pas de `loadView`) ; sélection suivie via `markPreviewedPlaylist` (`aria-current` sur la rangée latérale).
+- **Requêtes** : aucune nouvelle — re-rendu branché en tête de `renderLibrary` (épinglage, renommage, suppression, import y passent déjà) ; boot : chargement unique via `app.init` seulement si la session n'ouvre pas sur accueil (jamais pour l'admin, jamais de doublon) ; conteneur vidé/masqué admin, session absente et déconnexion.
+- **Cache** : CSS versionné `?v=20261217-sidebar-library`.
+
+## 2026-12-17 — Nav et lecteur mobiles (web only)
+
+- **Onglets bas (≤768px)** : inactifs atténués (`#9aa1ad`), actif en **pilule discrète** (fond `rgba(139,92,246,.16)`, texte `#c4b5fd`, gras) ; focus visible ; cibles 44px et safe-area existantes conservées — 3 onglets musique + Paramètres, Admin réservé à son rôle (aucun changement DOM).
+- **Mini-lecteur** : **carte sombre arrondie** flottant au-dessus du menu (bordure/rayon 14px/ombre), couverture 44px, zone tactile du seek inchangée, titres tronqués correctement à 320px.
+- Desktop inchangé ; aucun changement natif/APK.
+- **Cache** : CSS versionné `?v=20261217-mobile-style`.
+
+## 2026-12-17 — Priorité Spotify dans la recherche mélangée
+
+- **Ordre « Titres »** : les rangées Spotify précèdent toujours les externes ; YouTube/SoundCloud alternent ensuite (helper pur `mixTitlesSpotifyFirst`, testé) — un doublon externe ne remplace jamais la version Spotify (dédup inchangée, premier arrivé gagne).
+- Sélecteur de sources et pagination 10 + `▾` inchangés.
+
+## 2026-12-17 — Mémoire Spotify → SoundCloud
+
+- **Persistance** : `soundcloud-resolution-cache.js` — JSON borné (2000 entrées LRU, écriture atomique tmp+rename) voisin de `YOUPLAYER_DATA_FILE` (`soundcloud-resolution-cache.json`, `store.json` jamais touché) ; seuls identifiants publics (ID Spotify 22 caractères strict + permalink SoundCloud canonique revalidé à chaque lecture) — aucun secret, aucune URL temporaire ; best-effort (échecs journalisés, jamais bloquants).
+- **Téléchargement (fichier)** : lien mémorisé essayé **avant la recherche SoundCloud** et, pour un titre Spotify déjà validé, avant la résolution YouTube ; succès → rafraîchi, échec → invalidé puis flux habituel (recherche SC, candidats ordonnés) sans retenter l'URL ; source manuelle et blocage queue/preview inchangés.
+- **Relais (flux spécial)** : lien mémorisé utilisé au secours SoundCloud avant la recherche, invalidé si échec **avant audio**, candidats habituels repris ; mise en cache validée **seulement quand FFmpeg émet de l'audio** ; ordre YouTube initial inchangé.
+- **Tests** : `test/server/soundcloud-resolution-cache.test.js` (persistance/relecture, entrée invalide, invalidation exacte, LRU, absence de secrets).
+
+## 2026-12-17 — Pertinence de la recherche mélangée
+
+- **Correspondances d'abord** : les nœuds dont **titre + artiste/chaîne** contiennent tous les termes normalisés de la requête passent devant les approximatifs (tri stable, helper pur `orderMixedByRelevance`) ; les hors-sujet restent affichés derrière, jamais jetés.
+- **Tri AVANT dédup** : un vrai match SoundCloud n'est plus masqué par un hors-sujet Spotify portant le même titre ; à pertinence égale, la priorité Spotify et l'ordre alternance YT/SC sont conservés.
+- Pagination 10 + `▾` et sélecteur de sources inchangés.
+
+## 2026-12-18 — Artiste cliquable des vidéos YouTube (mode visiteur)
+
+- **`youtube-guest-search.js`** : `videoItem` expose désormais `snippet.channelId` quand un `browseId` UC validé existe dans `ownerText` **ou** `longBylineText` (chaque source testée, jamais d'ID inventé) — l'artiste d'un titre devient cliquable vers la fiche YouTube interne (héros + lien officiel), en vue dédiée comme en recherche unifiée (même producteur `renderYoutubeResults`) ; clic lecture et repli sans identifiant inchangés.
+
+## 2026-12-18 — Vidéos de la fiche chaîne YouTube
+
+- **Serveur** : branche `body.channelId` sur `/send_search_youtube` (UC+22 validé **sans fetch**, aucune requête par nom) — sans clé : page publique fixe `/channel/UC…/videos` (onglet ciblé, corps borné, ordre de la réponse, dédup, limite 40) ; avec clé : Data API `channelId/type=video/order=date` ; filtre chaînes exclues conservé.
+- **Front** : la fiche affiche les titres dans une grille isolée sous le héros (lecture/like/ajout via le producteur existant ; « La musique commence ici » et anciens résultats **masqués pendant la fiche, restitués au retour**) ; garde de profil — réponse périmée ignorée après retour/recherche/changement de profil ; états chargement/vide/erreur bornés.
+- **Cache** : CSS versionné `?v=20261218-channel-tracks`.
+
+## 2026-12-18 — Fiche chaîne : logo réel et sections type Spotify
+
+- **Logo** : couverture du héros mise à jour avec l'avatar **réel de la page chaîne** (moderne `pageHeaderViewModel`, héritage `c4TabbedHeaderRenderer`, repli microformat — hôtes YouTube validés par `safeThumbnailUrl`), placeholder si image cassée ; **jamais une miniature vidéo**.
+- **Sections** : « Titres populaires » (avec clé : `order=viewCount` réel ; sans clé : réordonnancement par `viewCountText` entier **seulement si tous les comptes sont réels** — sinon absent, « Vidéos récentes » reste le repli libellé) ; enrichissement avec clé best effort (`channels?part=snippet,statistics` + abonnés réels), les vidéos récentes restent servies si l'enrichissement échoue.
+- **Rendu** : cartes converties en **rangées compactes** dans la fiche uniquement (CSS ciblé `.youtube-channel-cards`) ; recherche inchangée ; réponse `{items}` additive (`channel`, `topItems`), retour/gardes inchangés.
+- **Cache** : CSS versionné `?v=20261218-channel-top`.
+
+## 2026-12-18 — Fiches artistes : CSS partagé Spotify
+
+- **Rangsées communes** : les listes des fiches YouTube/SoundCloud utilisent les règles `.spotify-section`/`.spotify-section-head`/`.spotify-track-list`/rangées étendues par `:is`-scoping (`#results-sc.is-profile .video-card`, `.youtube-channel-cards .video-card`) — variante grille **sans album/durée** (46px / 1fr / actions), **cover carrée 46px** (override `max-height`/`aspect-ratio` SC), actions en dernière colonne ; bloc copié 104px supprimé.
+- **Aucun changement recherches normales** (sélecteurs scopés aux fiches) ; composants audio/actions (`youtube-card-actions`, `song-like`, `song-options`, import) conservés.
+- **Cache** : CSS versionné `?v=20261218-artist-shared-style`.
+
+## 2026-12-18 — Fiche SoundCloud pleine largeur
+
+- **`#results-sc.is-profile`** : grille **une colonne `minmax(0, 1fr)`** — héros et section Titres pleine largeur (pas un simple span, thèmes responsive préservés).
+- **En-tête masqué en profil** : tous les enfants directs du header sauf `#soundcloud-status` (formulaire déjà désactivé), marges/padding/bordure/fond du header retirés ; statut `:empty` caché — chargement/erreur/« aucun morceau » restent visibles.
+- **Retour** : `.is-profile` retirée (back + `resetSoundCloudTab`) → grille et formulaire rétablis ; CSS scopé SoundCloud uniquement.
+- **Cache** : CSS versionné `?v=20261218-sc-profile-layout`.
+
+## 2026-12-18 — Recherche : résultats réels d'abord, artistes dérivés
+
+- **Titres mixte** : dès qu'une correspondance textuelle réelle existe (toutes sources), les approximatifs quittent la liste ; repli complet (pagination 10) sinon — dédup après le filtre (un hors-sujet homonyme ne masque jamais un vrai match).
+- **Catégories Spotify en « Tout » mixte** : playlists/albums/artistes réduits à leurs correspondances textuelles (titre + artiste), section omise si vide ; « Meilleurs résultats » ne montre plus que des vrais (playlists hors requête jamais), hors mixte inchangé.
+- **Artistes SoundCloud dérivés** : depuis les boutons `data-soundcloud-artist-url` des cartes **fiables** seulement, **nom comptant** (libellé ou slug), dédup par **slug de profil**, pastille orange, placeholder ♫ (jamais pochette titre) ; bouton sans `data-entity-type` — la capture globale ouvre la fiche existante sans lecture. Filtre **Artistes** : dérivation activée (même Spotify décoché), seule SC sondée — jamais YouTube inutilement.
+- **Tests** : pipeline réel/repli + dérivation (nom/dédup slug/permalink invalide/sans token).
+
+## 2026-12-18 — Artistes YouTube dans la recherche unifiée
+
+- **Collecte** : `fetchExternalTracks(query, sources, filter)` — « Tout » : vidéo + **chaîne** en parallèle indépendant (échec channel sans effet lecture) ; **Artistes** : chaîne seul (+ SC si coché) ; Titres : vidéo seul.
+- **Cartes Artistes YouTube dérivées** : UC validé, nom comptant, dédup par UC, **photo vraie de chaîne** (jamais miniature vidéo) ; repli vidéos = compte seul ; clic → fiche native `openYoutubeChannelHero` **dans le conteneur unifié** (retour = résultats unifiés, aucune lecture, gardes compte/révision) ; options Artistes activées avec n'importe laquelle des 3 sources.
+- **Photos SoundCloud réelles** : best effort asynchrone après rendu (GET fiche existant), max 3, garde compte/génération + nœuds vivants, seul un média sndcdn validé — jamais pochette titre.
+- **Cache** : CSS versionné `?v=20261218-search-yt-artists`.
+
+## 2026-12-18 — Portraits des cartes artistes bornés
+
+- Portraits externes de la recherche unifiée **bornés à 96px** (`min(100%, 96px)`) : img YouTube et wrap SoundCloud identiques — image `display:block`, `100%/100%`, `object-fit: cover` dans un carré rond (`min-width: 0`, `overflow: hidden`) ; même dimension pour placeholder et photo réelle.
+- Héros et fiches Spotify/SC non touchés.
+
+## 2026-12-18 — Filtre Titres : les matchs externes s'affichent même sans titre Spotify
+
+- **Branche par catégorie** : mélange des titres externes en filtre **Titres** (`filterKey === "tracks"`), dérivation Artistes en filtre **Artistes** seulement — fin de l'écran vide « 7darzh » quand Spotify ne renvoie aucun titre ; « Tout » (géré ailleurs) et états vides/sources inchangés.
+
+## 2026-12-18 — Retour du profil SoundCloud selon la provenance
+
+- **Ouvert depuis la recherche générale** : retour « Retour aux résultats » → `loadView('add_spotify', { activateSpotify: false })` — l'onglet SC est remis à zéro par `loadView` (aucune re-requête), les résultats/saisie unifiés restent intacts, aucune lecture.
+- **Ouvert depuis l'onglet SoundCloud** : comportement actuel conservé (retour à la recherche dédiée) ; la provenance est héritée quand un autre artiste est cliqué depuis le profil lui-même, et effacée dans `resetSoundCloudTab`.
+
+## 2026-12-18 — Fiche chaîne : fin de l'écran vide résiduel
+
+- **Nettoyage systématique** : la présentation « fiche ouverte » (classe + héros, retirés **simultanément**, deux conteneurs possibles) est fermée à chaque réécriture de résultats — `hideDetail` côté explorer (couvre toutes les réécritures), `closeYoutubeChannelProfile` côté découverte (retour, recherche dédiée et unifiée), observateurs libérés.
+- **CSS défensif** : le masquage ne s'applique que **`:has(> .youtube-channel-hero)`** — jamais une liste sans fiche ; le callback de chargement exige `hero.parentNode === results` (jamais de rendu dans une fiche détachée).
+- **Cache** : CSS versionné `?v=20261218-stale-profile`.
+
+## 2026-12-18 — Résultats SoundCloud cliquables et explicites
+
+- **Carte jouable** : bouton explicite **▶ Lire** (classe `youtube-options`, aria-label, `stopPropagation`, même démarrage que le clic de carte — jamais double enqueue) + curseur pointer (`soundcloud-card-clickable`) ; aucun bouton si la lecture est désactivée (opt-in serveur respecté).
+- **Statut au lieu du silence** (onglet SC **et** recherche unifiée) : des titres existent sans lecture possible → « Lecture SoundCloud désactivée sur ce serveur. » ; erreurs et recherche inchangées.
+- **Cache** : CSS versionné `?v=20261218-sc-clickable`.
+
+## 2026-12-18 — Clic SoundCloud en lecture contrôlée
+
+- **Client** : `enqueueNextSong` n'envoie plus `controlled` pour une insertion SoundCloud (`song.type === 'soundcloud'`) — le serveur la rejette par contrat (métadonnées seules) ; le drapeau reste envoyé pour Spotify/YouTube.
+- **Test** : clic BIRFDAY avec lecture contrôlée → body `{song}` sans `controlled`, sélection démarrée après la mise en file.
+
+## 2026-12-18 — Durée réelle et curseur stable sur les flux
+
+- **Serveur** : le vrai downloader yt-dlp imprime `YOUPLAYER_DURATION` sur stderr (`--no-simulate --print 'before_dl:…'` — `logtostderr` automatique quand la sortie par défaut est `-` ; stdout audio intact, détection premium conservée ; **jamais /dev/stderr** : socket du pipe → ENXIO) ; lignes fragmentées reconstituées (seul l'enfant courant compte), durée finie positive, état propre à chaque enfant ; **publication unique** par le candidat ayant réellement produit l'audio FFmpeg (jamais avant le repli final) ; `GET /audio/:streamId/status` expose `duration_seconds` (additif, total).
+- **Client** : flux spécial — jamais la durée progressive ni la métadonnée catalogue ; **une seule** demande de statut au démarrage effectif (événement playing, garde d'identité, erreur silencieuse, pas de boucle) ; inconnu → temps écoulé + total « — », jauge 0 désactivée, **seek des deux jauges désactivé tant que non seekable** ; fichiers classiques : durée native et curseur normaux ; MediaSession utilise la même durée que l'UI (reprise = offset position uniquement).
+- **Tests** : extraction fragmentée/publication unique/repli final ; client durée (flux vs fichier) et demande unique.
+
+## 2026-12-18 — Seek dans le flux spécial
+
+- **Route `POST /audio/:streamId/seek`** (auth + ownership) : position entière bornée [0 ; durée totale publiée[ (jamais la fin exacte), source confirmée obligatoire ; le manager **réutilise la source épinglée** du downloader qui a émis l'audio (aucune nouvelle résolution ni sonde, jamais un autre repli), même track/nextEnabled, `startPosition` via FFmpeg existant, durée confirmée pré-seedée ; référence **TTL** (120 s/session) du dernier flux fini — seek après fin de production, invalidé à next/remplacement/logout.
+- **Client** : seek commun (`seekPlayer`) — natif seulement si la cible relative tombe dans un **range seekable réel**, sinon **POST unique en vol à l'événement `change`** (jamais l'input par pixel) ; **prévisualisation de scrubbing** (`streamSeekPreview` : les deux jauges affichent la cible — et la conservent pendant le glissement, timeupdate n'écrase plus) consommée/effacée au commit ; garde compte/génération/identité (owner normalisé null des deux côtés), pause tenue (`startSpecialPlayback(data, { playing })`), événements error/ended de l'ancien flux supprimés pendant le seek (verrou = ancien flux, jamais le nouveau), réponse périmée → stop du flux orphelin, refus → ancien flux conservé + notice « Impossible de changer la position. »
+- **Tests** : source confirmée épinglée (permalink SC qui a émis l'audio, jamais la résolution initiale)/durée pré-seedée, refus (flux STARTING non confirmé, owner, fin exacte), TTL fini/invalidation (snapshot minimal, stop/next/remplacement/logout).
+- **Note** : un flux spécial YouTube reste streamé au seek (source épinglée) — pas de bascule fichier.
+
+## 2026-12-18 — Fiches YouTube/SoundCloud : rangées compactes garanties
+
+- **Égalités de spécificité réglées** : les règles de fiche passent par `:is(#results-sc.is-profile, .youtube-channel-cards)` (poids d'un id) — elles battent désormais **toujours** les variantes mobiles des cartes ordinaires (`.video-card.track-card` display:block/padding, miniature 128px, copy padding, actions en pleine largeur `grid-column:1/-1; width:100%`).
+- **Rangée = Spotify** : 46px/m1fr/auto, min-height 58px, fond discret, radius 8 ; miniature **46×46** (`max-height:none`, `aspect-ratio:1`) ; titre sans marge (14px/700), artiste 12px ; survol sans saut de carte ; actions **36px** desktop / **44px mobile** (3 actions SC = 144px, tiennent à 320px) ; `grid-column/width/margin` des actions et du bouton import rétablis explicitement.
+- Aucun changement aux résultats non profil ni au JS.
+- **Cache** : CSS versionné `?v=20261218-compact-profile`.
+
+## 2026-12-18 — Fiche chaîne : header de recherche masqué (dédié seulement)
+
+- **Décision corrigée** : seule la vue **dédiée** masque son gros header de recherche (`:has(#results-yt.channel-profile-open > .youtube-channel-hero)`, fiche réellement présente, rétabli au retour). La recherche **générale** garde à tout moment champ/filtres/Sources (`.spotify-topbar`/`.spotify-options` **non** masqués — masquage unifié retiré) ; collecte inchangée ; liens dédiés inchangés dans Paramètres > Recherches par service.
+- **Cache** : CSS versionné `?v=20261218-restore-unified`.
+
+## 2026-12-18 — Collecte YouTube : requête non demandée ≠ échec
+
+- **Piège corrigé** : `Promise.all` nommé `[videoData, channelData]` — chaque promesse porte son catch (échec → `null`) ; une requête **non demandée reste `undefined`** (ne compte jamais comme réussite) ; `.items` lu seulement si tableau. Statut « YouTube indisponible » **seulement si aucune réponse demandée n'est valide** — réussite partielle (Tout : vidéo ok, channel en échec) = silencieux ; fin du faux « YouTube indisponible » en filtre Titres.
+- **Tests** : appels/statuts pour vidéo seule, chaîne seule, partiel dans les deux sens, échec unique et total ; SC inchangé.
+- Fake document du test étendu (`createElement` minimal).
+
+## 2026-12-18 — Repli visiteur sur quota officiel (429)
+
+- **Recherche (filtre explicite)** : 429 officiel → repli visiteur **une fois** (même filtre), aucun retry officiel ; **legacy** : repli **par branche** (vidéo/playlist), ordre legacy et filtre exclusions conservés ; **fiche chaîne** : vidéos en 429 → page publique (même enveloppe que la branche sans clé). Les erreurs autres que 429 restent des échecs 502 ; succès jamais routé vers le visiteur ; **aucune clé utilisateur dans le mode visiteur** (clé publique Innertube uniquement).
+- **Tests** : fixture hybride officiel 429/pages visiteurs — filtre, legacy mixte, fiche chaîne, 403 → 502, succès sans appel visiteur.
+
+## 2026-12-18 — Fiche chaîne sans clé : repli recherche quand la page détourne vers consent
+
+- **Repli borné** (page `/videos` en échec — redirection consent, etc.) : au plus **une** recherche chaîne (l'identifiant UC lui-même → item exact avec **vrai avatar**) + **une** recherche vidéos du nom confirmé — chaîne et vidéos retenues seulement si **l'identifiant correspond exactement** (jamais une autre chaîne), dédup par vidéo, **jamais de topItems** pour des résultats de recherche ; sans item exact ou échec → **502 honnête** ; chaîne connue sans vidéo confirmée → `[]` valide + message clair.
+- **Additif** : la route annonce `searchFallback: true` ; le front libelle la section **« Vidéos de la chaîne »** au repli (pas « récentes »). Aucun consent, aucun cookie ; contrat inchangé quand la page fonctionne.
+
+## 2026-12-18 — Retour mobile et croix d'effacement
+
+- **Retour mobile (web)** : swipe **bord gauche ≤ 40px** → droite (même seuil 90px que le grand lecteur, garde de direction) — priorités : overlay lecteur (son handler), file d'attente, **fiche inline ouverte** (bouton `data-profile-back` de la vue active : YT/SC), sinon la **vue précédente mémorisée** (`viewHistory` max 20, pas de doublon, rien pendant un retour, retour = `activateSpotify/refreshLibrary` false → aucune re-requête) ; pile vide → rien ; pile vidée à `showAuth` (jamais de retour vers l'écran de connexion) ; sliders/inputs/boutons exclus, multi-touch/touchcancel réinitialisés ; constante partagée `SWIPE_BACK_EDGE_PX` (track-gestures) — la rangée de file n'initie pas son swipe dans la bande sur mobile.
+- **Croix d'effacement** (5 champs : unifié, YT, SC, bibliothèque, playlist) : bouton `type="button"` `aria-label`, caché champ vide, jamais soumis ; efface + invalide les requêtes en vol qui repeupleraient (unifié : `invalidateSearch` + `resetUnifiedSearch` ; YT : compteur ; SC : bump en conservant disponibilité ; bibliothèque : révision) + re-rendus existants + focus.
+- **Cache** : CSS versionné `?v=20261218-mobile-back-clear`.
+
+## 2026-12-18 — Retour mobile et croix d'effacement (revue)
+
+- **Croix = effacement réel** : unifié (`clearSearch` : requête annulée, résultats/chargement vidés, héros fermé via callback, état collection réinitialisé — filtres/options/cible/cases conservés), YT (résultats → écran d'accueil + révision), SC (résultats/statut vidés, **disponibilité conservée**), bibliothèque (aperçu « recherche titres » effacé **seulement si aucune playlist ouverte**), playlist (filtrage local). **Croix fantôme impossible** (`:has(input:placeholder-shown)` + `[hidden]`, × natif WebKit retiré) ; padding-right assez spécifique ; croix **hors label** bibliothèque.
+- **Retour sans jamais rempiler** : `returnToView(target)` (consomme la pile si la cible est déjà la dernière entrée, sinon `recordHistory: false`) — utilisé par les boutons des fiches YT/SC ; les vues de données (playlist/admin) peuvent s'actualiser au retour (aucune promesse « zéro requête » absolue).
+- **Swipe** : écran de connexion et **modales** protégés ; bande de bord réservée au **toucher** seulement (`pointerType === 'touch'`) ; Spotify inline : détail visible refermé d'abord, puis **fiche (playlist/album/artiste) ouverte après une recherche → retour à cette recherche** (`lastSearch` mémorisé, cases du sélecteur jamais relues ; contexte remis à zéro à l'effacement/logout/recherche).
+- **Cache** : CSS versionné `?v=20261218-back-clear-review`.
+
+## À vérifier au navigateur (coordinateur)
+
+- Mobile 768px : nav en bas sans scroll horizontal, cibles 44px, contenu non masqué ; focus clavier/tactile.
+- Mode `management-only` (admin) : session visible dans Paramètres, panneau réduit.
+- Le look correspond aux références `index_test.html`/`style_test.css` (inchangées).

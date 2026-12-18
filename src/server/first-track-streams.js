@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import { spawn } from "child_process";
 import { YOUTUBE_CHANNEL_MATCH_FILTER } from "./media-utils.js";
 import { canonicalSoundCloudTrackUrl } from "./soundcloud-download.js";
+import { spotifyTrackIdForSource } from "../client-utils.js";
 
 export const FIRST_TRACK_STREAM_STATES = Object.freeze({
 	STARTING: "starting",
@@ -29,6 +30,7 @@ export function createFirstTrackStreamManager({
 	resolveSoundCloudFallback,
 	youtubePremiumProbe,
 	onPremiumDetected,
+	soundCloudResolutionCache = null,
 	logger,
 	spawnProcess = spawn,
 	createId = randomUUID,
@@ -44,6 +46,12 @@ export function createFirstTrackStreamManager({
 
 	const streams = new Map();
 	const streamBySession = new Map();
+	// Dernier flux audio FINI par session (référence TTL courte) : un seek
+	// reste possible après la fin de production tant que le navigateur lit
+	// encore ; sans altérer findForSession/stop/streams actifs. Invalidation
+	// : next/remplacement (STOPPED) ; TTL vérifié à l'accès.
+	const lastFinishedStreams = new Map();
+	const LAST_FINISHED_TTL_MS = 120_000;
 
 	function transition(record, state, reason = "") {
 		record.state = state;
@@ -103,6 +111,30 @@ export function createFirstTrackStreamManager({
 			if (destroyResponse) record.response.destroy();
 			else record.response.end();
 		}
+		// Snapshot minimal du dernier flux audio FINI (seek après fin de
+		// production, navigateur lit encore) ; un arrêt/échec (next,
+		// remplacement, logout) invalide — même sans flux actif.
+		const sessionId = record.owner.sessionId;
+		if (state === FIRST_TRACK_STREAM_STATES.FINISHED && record.confirmedSource
+			&& Number.isFinite(record.durationSeconds) && record.durationSeconds > 0) {
+			const snapshot = {
+				id: record.id, owner: record.owner, track: record.track,
+				confirmedSource: record.confirmedSource,
+				durationSeconds: record.durationSeconds,
+				nextEnabled: record.nextEnabled
+			};
+			const entry = { ...snapshot, expiresAt: Date.now() + LAST_FINISHED_TTL_MS };
+			entry.timer = setTimeout(() => {
+				if (lastFinishedStreams.get(sessionId) === entry) lastFinishedStreams.delete(sessionId);
+			}, LAST_FINISHED_TTL_MS);
+			entry.timer.unref?.();
+			lastFinishedStreams.set(sessionId, entry);
+			for (const [key, stale] of lastFinishedStreams) {
+				if (stale.expiresAt <= Date.now()) lastFinishedStreams.delete(key);
+			}
+		} else if (state !== FIRST_TRACK_STREAM_STATES.FINISHED) {
+			lastFinishedStreams.delete(sessionId);
+		}
 		return true;
 	}
 
@@ -119,6 +151,10 @@ export function createFirstTrackStreamManager({
 	}
 
 	function stopStream(streamId, reason = "stopped") {
+		// Stop explicite sur un id fini : la référence TTL correspondante part.
+		for (const [sessionKey, entry] of lastFinishedStreams) {
+			if (entry.id === streamId) lastFinishedStreams.delete(sessionKey);
+		}
 		return finalize(streams.get(streamId), FIRST_TRACK_STREAM_STATES.STOPPED, reason, {
 			terminate: true,
 			destroyResponse: true
@@ -140,11 +176,15 @@ export function createFirstTrackStreamManager({
 	}
 
 	function stopForSession(sessionId, reason = "replaced") {
-		const streamId = streamBySession.get(String(sessionId || ""));
+		const key = String(sessionId || "");
+		// Invalide la référence TTL même sans flux actif (remplacement/logout).
+		lastFinishedStreams.delete(key);
+		const streamId = streamBySession.get(key);
 		return streamId ? stopStream(streamId, reason) : false;
 	}
 
-	function createStream({ owner, track, nextEnabled = true, startPosition = 0 }) {
+	function createStream({ owner, track, nextEnabled = true, startPosition = 0,
+		pinnedSource = null, durationSeconds = null, confirmedSource = null }) {
 		if (!Number.isFinite(startPosition) || startPosition < 0 || startPosition > 86400) {
 			throw new TypeError("Position de streaming invalide");
 		}
@@ -160,6 +200,14 @@ export function createFirstTrackStreamManager({
 			owner: normalizedOwner,
 			track,
 			startPosition,
+			// Source interne épinglée (le downloader qui a émis l'audio du flux
+			// précédent) et durée totale confirmée : un seek réutilise la même
+			// source, sans nouvelle résolution ni sonde.
+			pinnedSource: typeof pinnedSource === "string" && pinnedSource ? pinnedSource : null,
+			confirmedSource: typeof confirmedSource === "string" && confirmedSource
+				? confirmedSource : null,
+			durationSeconds: Number.isFinite(durationSeconds) && durationSeconds > 0
+				? durationSeconds : null,
 			state: FIRST_TRACK_STREAM_STATES.STARTING,
 			reason: "",
 			createdAt: Date.now(),
@@ -199,8 +247,16 @@ export function createFirstTrackStreamManager({
 		record.opening = true;
 		let source = "";
 		const isSoundCloudTrack = record.track?.type === "soundcloud";
+		const pinnedIsSoundCloud = typeof record.pinnedSource === "string"
+			&& record.pinnedSource.startsWith("https://soundcloud.com/");
+		if (record.pinnedSource) {
+			// Seek : la source épinglée (celle qui a émis l'audio du flux
+			// précédent) est réutilisée telle quelle — aucune résolution,
+			// aucune sonde, aucun repli différent.
+			source = record.pinnedSource;
+		}
 		try {
-			source = String(await resolveSource(record.track) || "").trim();
+			if (!source) source = String(await resolveSource(record.track) || "").trim();
 		} catch (cause) {
 			finalize(record, FIRST_TRACK_STREAM_STATES.ERROR, "source_error");
 			const error = new Error(isSoundCloudTrack ? "Lecture SoundCloud indisponible" : "Source audio YouTube introuvable", { cause });
@@ -213,19 +269,36 @@ export function createFirstTrackStreamManager({
 			error.statusCode = 502;
 			throw error;
 		}
-		const canUsePremiumFallback = !record.track?.__sourceOverride
+		const canUsePremiumFallback = !record.pinnedSource && !record.track?.__sourceOverride
 			&& (record.track.type === "spotify" || record.track.type === "youtube");
+		// Mémoire Spotify → SoundCloud (ce seul sens) : identifiant strict
+		// du titre Spotify courant, null sinon.
+		const spotifyId = spotifyTrackIdForSource(record.track);
 		let sawPremium = false;
 		let triedSoundCloud = false;
 		const soundCloudUrls = new Set();
+		// Permalinks déjà essayés (cache + résultats de recherche) : jamais
+		// retentés dans ce flux, donc pas de boucle possible.
+		const triedSoundCloudUrls = new Set();
 		async function loadSoundCloudUrls() {
+			// Lien mémorisé d'abord : un permalink déjà validé joue sans
+			// nouvelle recherche ; la recherche ne part que si ce lien échoue
+			// (invalidation) — l'ordre initial YouTube reste inchangé.
+			if (spotifyId && soundCloudResolutionCache) {
+				const remembered = soundCloudResolutionCache.lookup(spotifyId);
+				if (remembered && !triedSoundCloudUrls.has(remembered)) {
+					soundCloudUrls.add(remembered);
+					return;
+				}
+			}
 			triedSoundCloud = true;
 			try {
 				const urls = await resolveSoundCloudFallback(record.track);
 				if (Array.isArray(urls)) {
 					for (const url of urls.slice(0, 2)) {
 						try {
-							soundCloudUrls.add(canonicalSoundCloudTrackUrl(url));
+							const canonical = canonicalSoundCloudTrackUrl(url);
+							if (!triedSoundCloudUrls.has(canonical)) soundCloudUrls.add(canonical);
 						} catch {
 							// Only public SoundCloud track permalinks reach yt-dlp.
 						}
@@ -235,7 +308,8 @@ export function createFirstTrackStreamManager({
 				// An unavailable resolver is equivalent to an empty result.
 			}
 		}
-		if (canUsePremiumFallback && typeof resolveSoundCloudFallback === "function"
+		// Seek : source épinglée — jamais de sonde Premium ni de repli SC.
+		if (!record.pinnedSource && canUsePremiumFallback && typeof resolveSoundCloudFallback === "function"
 			&& youtubePremiumProbe && streams.has(streamId) && !response.destroyed) {
 			if (youtubePremiumProbe.hasPositive(source)) {
 				sawPremium = true;
@@ -262,6 +336,15 @@ export function createFirstTrackStreamManager({
 		let ytDlp;
 		let ffmpeg;
 		let startedWithSoundCloud = false;
+		// Durée réelle du candidat courant (ligne YOUPLAYER_DURATION du vrai
+		// downloader) ; réinitialisée à chaque enfant, publiée une seule fois
+		// quand FFmpeg émet de l'audio (jamais avant le repli final).
+		let currentChildDuration = null;
+		// URL SoundCloud du process courant / de celle qui a émis l'audio :
+		// servent à l'invalidation (échec avant audio) et à la mise en cache
+		// (seulement quand FFmpeg émet réellement de l'audio).
+		let currentSoundCloudUrl = null;
+		let providedSoundCloudUrl = null;
 		function spawnDownloader(fast, soundCloudFallbackUrl = null) {
 			if (isSoundCloudTrack || soundCloudFallbackUrl) {
 				const child = spawnProcess(ytDlpCommand, [
@@ -274,6 +357,13 @@ export function createFirstTrackStreamManager({
 					"--no-cookies",
 					"--no-cache-dir",
 					"--no-progress",
+					// Durée réelle du titre, sans requête supplémentaire :
+					// --print écrit sur stderr (logtostderr automatique quand
+					// la sortie par défaut est '-') — stdout reste le flux
+					// audio, stderr garde la détection premium ; /dev/stderr
+					// est interdit (socket du pipe : ENXIO).
+					"--no-simulate",
+					"--print", "before_dl:YOUPLAYER_DURATION=%(duration)s",
 					"--output", "-",
 					"--",
 					soundCloudFallbackUrl || source
@@ -290,6 +380,10 @@ export function createFirstTrackStreamManager({
 				"--no-cookies",
 				"--no-cache-dir",
 				"--no-progress",
+				// Même extraction : --print → stderr (logtostderr automatique),
+				// stdout = flux audio ; jamais /dev/stderr (ENXIO sur pipe).
+				"--no-simulate",
+				"--print", "before_dl:YOUPLAYER_DURATION=%(duration)s",
 				"--break-match-filters", YOUTUBE_CHANNEL_MATCH_FILTER,
 				"--output", "-",
 				"--",
@@ -301,17 +395,30 @@ export function createFirstTrackStreamManager({
 		function spawnNextSoundCloud() {
 			for (const url of soundCloudUrls) {
 				soundCloudUrls.delete(url);
+				triedSoundCloudUrls.add(url);
 				try {
-					return spawnDownloader(false, url);
+					const child = spawnDownloader(false, url);
+					currentSoundCloudUrl = url;
+					return child;
 				} catch {
-					// Try the next ordered candidate.
+					// Spawn impossible : URL marquée essayée, candidate suivante.
 				}
 			}
 			return null;
 		}
 		try {
-			ytDlp = spawnNextSoundCloud();
-			startedWithSoundCloud = Boolean(ytDlp);
+			// Source épinglée SoundCloud : branche SC au même format (sans
+			// preview), déterminée en interne — jamais la branche YouTube.
+			if (pinnedIsSoundCloud) {
+				ytDlp = spawnDownloader(false, record.pinnedSource);
+				startedWithSoundCloud = true;
+				soundCloudUrls.delete(record.pinnedSource);
+				triedSoundCloudUrls.add(record.pinnedSource);
+				currentSoundCloudUrl = record.pinnedSource;
+			} else {
+				ytDlp = spawnNextSoundCloud();
+				startedWithSoundCloud = Boolean(ytDlp);
+			}
 			if (!ytDlp) ytDlp = spawnDownloader(!isSoundCloudTrack);
 			ffmpeg = spawnProcess(ffmpegCommand, [
 				"-hide_banner",
@@ -378,6 +485,12 @@ export function createFirstTrackStreamManager({
 					connectDownloader(ytDlp, false, true);
 					return;
 				}
+				// Lien mémorisé échoué avant audio et vraie recherche jamais
+				// lancée : la recherche SoundCloud passe AVANT YouTube.
+				if (startedWithSoundCloud && !triedSoundCloud && typeof resolveSoundCloudFallback === "function") {
+					void resolveAndTrySoundCloud(error);
+					return;
+				}
 				if (startedWithSoundCloud) {
 					startedWithSoundCloud = false;
 					try {
@@ -409,11 +522,39 @@ export function createFirstTrackStreamManager({
 
 		function connectDownloader(child, fast, soundCloudFallback = false) {
 			let stderrText = '';
+			// Durée réelle du VRAI downloader : ligne YOUPLAYER_DURATION
+			// imprimée sur stderr avant téléchargement, lignes fragmentées
+			// reconstituées ; état propre à chaque enfant (réinitialisé ici).
+			let durationText = '';
+			currentChildDuration = null;
+			child.stderr?.on?.("data", chunk => {
+				// Seul l'enfant courant alimente la durée : les données d'un
+				// ancien downloader (déjà remplacé par le repli) sont rejetées.
+				if (child !== ytDlp) return;
+				durationText = (durationText + chunk.toString('utf8')).slice(-8192);
+				let at;
+				while ((at = durationText.indexOf('\n')) >= 0) {
+					const line = durationText.slice(0, at).trim();
+					durationText = durationText.slice(at + 1);
+					const match = /^YOUPLAYER_DURATION=([\d.]+)\s*$/.exec(line);
+					const value = match ? Number(match[1]) : NaN;
+					if (Number.isFinite(value) && value > 0) currentChildDuration = value;
+				}
+			});
 			function onFailure(error, retryFastClient) {
 				if (!isActive() || child !== ytDlp) return;
 				ytDlp = null;
 				child.stdout.unpipe(ffmpeg.stdin);
-				if (soundCloudFallback) {
+				// Seek épinglé : pas de variante de client ni de repli — la
+				// source confirmée a échoué, le flux échoue.
+				if (record.pinnedSource) {
+					failDownload(error);
+				} else if (soundCloudFallback) {
+					// Un lien mémorisé qui échoue avant tout audio est invalidé ;
+					// les candidats habituels (recherche) restent disponibles.
+					if (!audioStarted() && spotifyId && soundCloudResolutionCache && currentSoundCloudUrl) {
+						try { soundCloudResolutionCache.invalidate(spotifyId, currentSoundCloudUrl); } catch { /* best effort */ }
+					}
 					tryNextSoundCloud(error);
 				} else if (fast && !audioStarted() && sawPremium
 						&& canUsePremiumFallback
@@ -439,7 +580,12 @@ export function createFirstTrackStreamManager({
 				}
 			}
 			child.stdout.once("data", () => {
-				if (child === ytDlp) anyData = true;
+				if (child === ytDlp) {
+					anyData = true;
+					// La source qui émet réellement est mémorisée ; la mise en
+					// cache ne sera validée qu'à l'émission audio de FFmpeg.
+					if (soundCloudFallback) providedSoundCloudUrl = currentSoundCloudUrl;
+				}
 			});
 			child.on("error", error => onFailure(error, false));
 			child.stdin?.on?.("error", () => {});
@@ -483,6 +629,23 @@ export function createFirstTrackStreamManager({
 				clearTimer(record.startTimer);
 				record.startTimer = null;
 				transition(record, FIRST_TRACK_STREAM_STATES.PLAYING, "audio_started");
+				// Durée réelle publiée une seule fois : le candidat courant
+				// a réellement produit l'audio FFmpeg (jamais avant le
+				// repli final, jamais depuis un enfant sans audio).
+				if (Number.isFinite(currentChildDuration) && currentChildDuration > 0
+					&& record.durationSeconds == null) {
+					record.durationSeconds = currentChildDuration;
+				}
+				// Source audio confirmée (celle qui émet) : épinglée pour un
+				// seek ultérieur.
+				if (!record.confirmedSource) {
+					record.confirmedSource = providedSoundCloudUrl || record.source || null;
+				}
+				// Mise en cache validée uniquement ici : FFmpeg émet de l'audio
+				// au client, donc le lien SoundCloud de secours est jouable.
+				if (providedSoundCloudUrl && spotifyId && soundCloudResolutionCache) {
+					try { soundCloudResolutionCache.record(spotifyId, providedSoundCloudUrl); } catch { /* best effort */ }
+				}
 			}
 		});
 
@@ -498,10 +661,74 @@ export function createFirstTrackStreamManager({
 		for (const streamId of Array.from(streams.keys())) {
 			stopStream(streamId, reason);
 		}
+		// Logout/arrêt global : aucune référence TTL ne survit.
+		lastFinishedStreams.clear();
+	}
+
+	// Seek dans un flux spécial : même titre/même source CONFIRMÉE (épinglée
+	// depuis le downloader qui a émis l'audio — jamais un autre repli, jamais
+	// un flux encore en STARTING), startPosition via le FFmpeg existant,
+	// durée confirmée pré-seedée. Fonctionne sur le flux actif ou la
+	// référence TTL d'un flux fini.
+	function seekStream(streamId, principal, position) {
+		let record = streams.get(streamId) || null;
+		if (!record) {
+			const normalized = normalizePrincipal(principal);
+			const entry = normalized.sessionId ? lastFinishedStreams.get(normalized.sessionId) : null;
+			if (entry && entry.expiresAt > Date.now() && entry.id === streamId) record = entry;
+		}
+		if (!record || !isOwner(record, principal)) return null;
+		if (!record.confirmedSource) return null;
+		// Un flux ACTIF encore en STARTING reste non confirmé (même avec une
+		// durée/source héritées) ; le snapshot TTL, sans état, est accepté.
+		if (streams.has(record.id) && record.state === FIRST_TRACK_STREAM_STATES.STARTING) return null;
+		if (!Number.isFinite(record.durationSeconds) || record.durationSeconds <= 0) return null;
+		if (!Number.isFinite(position) || position < 0 || position > 86400) return null;
+		if (position >= record.durationSeconds) return null;
+		if (streams.has(record.id)) stopStream(record.id, "seek");
+		return createStream({
+			owner: record.owner,
+			track: record.track,
+			nextEnabled: record.nextEnabled,
+			startPosition: position,
+			pinnedSource: record.confirmedSource,
+			confirmedSource: record.confirmedSource,
+			durationSeconds: record.durationSeconds
+		});
+	}
+
+	// Statut d'un flux actif OU de la référence TTL finie : sert la durée au
+	// client sans altérer les chemins /audio (lecture) et /stop.
+	function streamStatus(streamId, principal) {
+		const active = streams.get(streamId);
+		if (active && isOwner(active, principal)) {
+			return { state: active.state, durationSeconds: active.durationSeconds ?? null };
+		}
+		const normalized = normalizePrincipal(principal);
+		const entry = normalized.sessionId ? lastFinishedStreams.get(normalized.sessionId) : null;
+		if (entry && entry.expiresAt > Date.now() && entry.id === streamId
+			&& isOwner(entry, principal)) {
+			return { state: FIRST_TRACK_STREAM_STATES.FINISHED, durationSeconds: entry.durationSeconds ?? null };
+		}
+		return null;
 	}
 
 	return {
 		createStream,
+		seekStream,
+		streamStatus,
+		invalidateReference(sessionId) {
+			lastFinishedStreams.delete(String(sessionId || ""));
+		},
+		// Stop explicite sur une référence TTL finie (même id + même owner) :
+		// la référence part — sans jamais toucher celle d'un autre flux.
+		stopFinishedStream(streamId, principal) {
+			const normalized = normalizePrincipal(principal);
+			const entry = normalized.sessionId ? lastFinishedStreams.get(normalized.sessionId) : null;
+			if (entry && entry.id === streamId && isOwner(entry, principal)) {
+				lastFinishedStreams.delete(normalized.sessionId);
+			}
+		},
 		findForSession(sessionId) {
 			const streamId = streamBySession.get(String(sessionId || ""));
 			return streamId ? streams.get(streamId) || null : null;

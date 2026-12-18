@@ -27,7 +27,74 @@ export const libraryView = {
         }
     },
 
+    // Raccourci « Mes playlists » de la barre latérale (desktop) : mêmes
+    // données que la vue Bibliothèque, aucun appel réseau propre. Un clic
+    // ouvre l'aperçu sans jamais lancer de lecture ; admin et session
+    // absente gardent le conteneur vidé et masqué.
+    renderSidebarLibrary() {
+        const container = document.getElementById('sidebar-playlists');
+        if (!container) return;
+        const clearAndHide = () => {
+            this.sidebarPlaylistsSignature = null;
+            container.replaceChildren();
+            container.hidden = true;
+        };
+        if (this.currentUser?.role === 'admin' || (this.authEnabled && !this.currentUser)) {
+            clearAndHide();
+            return;
+        }
+        const pinned = this.libraryPreferences.pinned || [];
+        // Jamais la recherche saisie dans la bibliothèque : la liste reste
+        // complète, simplement triée épinglées d'abord puis alphabétique.
+        const playlists = orderLibrary(this.availablePlaylists, { pinned });
+        if (!playlists.length) {
+            clearAndHide();
+            return;
+        }
+        const signature = JSON.stringify(playlists.map((playlist) => ({
+            name: playlist.name,
+            title: playlist.title,
+            count: playlist.count ?? null,
+            image: playlist.image || '',
+            pinned: pinned.includes(playlist.name)
+        })));
+        if (this.sidebarPlaylistsSignature === signature && !container.hidden) return;
+        this.sidebarPlaylistsSignature = signature;
+        const heading = document.createElement('p');
+        heading.className = 'sidebar-playlists-title';
+        heading.textContent = 'Mes playlists';
+        const list = document.createElement('ul');
+        for (const playlist of playlists) {
+            const countLabel = Number.isInteger(playlist.count)
+                ? `${playlist.count} titre${playlist.count > 1 ? 's' : ''}`
+                : 'Playlist locale';
+            const li = document.createElement('li');
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.dataset.sidebarPlaylist = playlist.name;
+            button.title = playlist.title;
+            button.innerHTML = `
+                ${this.playlistCoverMarkup(playlist)}
+                <span class="sidebar-playlist-meta">
+                    <span class="sidebar-playlist-name">${this.escapeHtml(playlist.title)}</span>
+                    <span class="sidebar-playlist-count">${this.escapeHtml(countLabel)}</span>
+                </span>
+                ${pinned.includes(playlist.name) ? '<span class="sidebar-playlist-pin" aria-label="Épinglée">★</span>' : ''}
+            `;
+            button.addEventListener('click', () => {
+                const alreadyHome = document.getElementById('view-accueil')?.classList.contains('active');
+                if (!alreadyHome) this.loadView('accueil', { refreshLibrary: false });
+                void this.openPlaylistPreview(playlist);
+            });
+            li.append(button);
+            list.append(li);
+        }
+        container.replaceChildren(heading, list);
+        container.hidden = false;
+    },
+
     renderLibrary() {
+        this.renderSidebarLibrary();
         const container = document.getElementById('playlists-container');
         if (!container) return;
         this.updateLibrarySelectionLabel();

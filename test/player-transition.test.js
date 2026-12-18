@@ -23,6 +23,8 @@ function playerHarness() {
 	const context = vm.createContext({ artistView, artistLinksMarkup, lyricsView,
         bindQueueSwipe, publicErrorMessage, LIKED_PLAYLIST, trackLikeKey, formatTrackTitleValue, getTrackArtworkValue, playlistEntriesValue,
 		URLSearchParams,
+		// MediaSession absent mais l'objet doit exister ('mediaSession' in navigator).
+		navigator: { mediaSession: {} },
 		console: { log() {}, debug() {}, error() {} },
 		window: { location: { origin: 'https://player.test', search: '' }, localStorage: { getItem: () => null } },
 		document: { hidden: true },
@@ -57,6 +59,110 @@ function playerHarness() {
 	app.showNotice = () => {};
 	return { app, calls, requests, playPrefetchedNextTrack, showNotice, noticeTimers };
 }
+
+test('a SoundCloud click with controlled playback never sends the controlled flag', async () => {
+	const { app } = playerHarness();
+	const captured = [], nextReasons = [];
+	app.currentSpecialStream = null;
+	app.controlledPlayback = true;
+	app.showNotice = () => {};
+	app.apiFetch = async (endpoint, method, body) => {
+		captured.push({ endpoint, body });
+		return { queue: [{ type: 'soundcloud', title: 'BIRFDAY' }], currentId: 0 };
+	};
+	app.updatePlaybackUi = () => {};
+	app.prefetchUpcomingTrack = () => {};
+	app.nextSong = async reason => nextReasons.push(reason);
+	await app.enqueueNextSong(
+		{ type: 'soundcloud', url: 'https://soundcloud.com/7darzh/birfday', title: 'BIRFDAY', artist: '7darzh' },
+		{ playNow: true }
+	);
+	// Comparaison JSON normalisée : l'objet traverse un contexte vm.
+	assert.deepEqual(JSON.parse(JSON.stringify(captured)), [{
+		endpoint: '/add_song_ecoute',
+		body: { song: { type: 'soundcloud', url: 'https://soundcloud.com/7darzh/birfday', title: 'BIRFDAY', artist: '7darzh' } }
+	}], 'metadata-only body');
+	assert.equal('controlled' in captured[0].body, false, 'no controlled flag for SoundCloud insertions');
+	assert.deepEqual(nextReasons, ['select'], 'playback starts after the queue edit');
+});
+
+test('special stream duration comes only from the downloader status, never native or catalog', () => {
+	const { app } = playerHarness();
+	app.lecteur.currentTime = 10;
+	app.lecteur.duration = NaN;
+	app.currentSpecialStream = { id: 'stream-1', startPosition: 42, durationSeconds: 300 };
+	app.lastPlaybackState = { currentId: 0, current: { type: 'spotify', title: 'T', duration_ms: 999999 } };
+	app.syncStateFromAudio(true);
+	assert.equal(app.playerState.currentTime, 52, 'elapsed + start offset');
+	assert.equal(app.playerState.duration, 300, 'total duration, offset never added');
+	// Durée inconnue → 0 (jauge 0, total —) : jamais la métadonnée catalogue.
+	app.currentSpecialStream.durationSeconds = null;
+	app.syncStateFromAudio(true);
+	assert.equal(app.playerState.duration, 0);
+	// Fichier classique : durée native conservée (curseur normal).
+	app.currentSpecialStream = null;
+	app.lecteur.duration = 240;
+	app.syncStateFromAudio(true);
+	assert.equal(app.playerState.duration, 240);
+});
+
+test('the stream duration is fetched once from the status endpoint after audio starts', async () => {
+	const { app } = playerHarness();
+	const requests = [];
+	app.currentSpecialStream = { id: 'stream-1', startPosition: 0 };
+	app.lastPlaybackState = { currentId: 3, current: { type: 'soundcloud', title: 'T' } };
+	app.currentId = 3;
+	app.apiFetch = async endpoint => {
+		requests.push(endpoint);
+		return { state: 'playing', duration_seconds: 213 };
+	};
+	app.updatePlayerProgress = () => {};
+	app.renderPlayerTransport = () => {};
+	app.updateMediaPositionState = () => {};
+	app.savePlaybackPosition = () => {};
+	await app.fetchStreamDurationOnce();
+	assert.deepEqual(requests, ['/audio/stream-1/status']);
+	assert.equal(app.currentSpecialStream.durationSeconds, 213);
+	await app.fetchStreamDurationOnce();
+	assert.equal(requests.length, 1, 'a single request per stream, no loop');
+});
+
+test('stream seek keeps the previewed position until the change event commits it', () => {
+	const { app } = playerHarness();
+	const posted = [];
+	app.lecteur.currentTime = 10;   // + offset 42 → position courante 52
+	app.lecteur.duration = NaN;
+	app.currentSpecialStream = { id: 'stream-1', startPosition: 42, durationSeconds: 300 };
+	app.lastPlaybackState = { currentId: 0, current: { type: 'soundcloud', title: 'T' } };
+	app.currentId = 0;
+	app.showNotice = () => {};
+	app.apiFetch = async (endpoint, method, body) => {
+		posted.push({ endpoint, body });
+		return {};
+	};
+	app.renderPlayerTransport = () => {};
+	app.updateMediaPositionState = () => {};
+	app.savePlaybackPosition = () => {};
+	// Faux éléments de jauge pour vérifier l'affichage réel.
+	app.playerSeek = { value: '', max: '', disabled: false, style: { setProperty() {} } };
+	app.playerDuration = { innerText: '' };
+	// Input (scrubbing hors range) : aucune requête, cible stockée.
+	app.seekPlayer(120);
+	assert.equal(posted.length, 0, 'input never posts');
+	assert.equal(app.streamSeekPreview.stream, app.currentSpecialStream,
+		'the preview is bound to the current stream');
+	assert.equal(app.streamSeekPreview.position, 120);
+	// Un timeupdate remet l'ancienne position : la jauge garde la cible.
+	app.playerState.currentTime = 52;
+	app.playerState.duration = 300;   // ce que syncStateFromAudio mettrait
+	app.updatePlayerProgress();
+	assert.equal(app.playerSeek.value, '120');
+	// Change (relâchement) : une seule requête avec la position prévisualisée.
+	app.seekPlayer(120, { commit: true });
+	assert.equal(posted.length, 1);
+	assert.equal(posted[0].endpoint, '/audio/stream-1/seek');
+	assert.equal(posted[0].body.position, 120);
+});
 
 test('replacing a pending source with a private stream does not retry the old source or report a failure', async () => {
 	const { app } = playerHarness();

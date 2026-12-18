@@ -213,12 +213,47 @@ function canTrySoundCloudDownload(id, fallback) {
 	return fallback?.downloadEnabled === true && SOUNDCLOUD_FALLBACK_CACHE_ID.test(String(id));
 }
 
+// Lien Spotify → SoundCloud mémorisé (ce seul sens) : un permalink public
+// déjà validé par un téléchargement antérieur est réessayé tel quel — succès
+// → rafraîchi ; échec → invalidé et null renvoyé. Flags et blocage
+// queue/preview inchangés en amont.
+async function rememberedSoundCloudDownload(song, id, sessionID, fallback, {
+	downloadSoundCloud = downloadSoundCloudTrack
+} = {}) {
+	const spotifyId = spotifyTrackIdForSource(song);
+	const cache = fallback?.resolutionCache ?? null;
+	if (!spotifyId || !cache) return null;
+	const remembered = cache.lookup(spotifyId);
+	if (!remembered) return null;
+	try {
+		await clearDownloadFailed(sessionID, id);
+		const result = await downloadSoundCloud(
+			{ url: remembered, sessionId: String(sessionID), cacheId: String(id) },
+			{ musiqDir: MUSIQ_DIR, fullTrackOnly: true }
+		);
+		cache.record(spotifyId, remembered);
+		logger.info(`Secours SoundCloud mémorisé utilisé pour ${id}`);
+		return { url: remembered, result };
+	} catch (err) {
+		cache.invalidate(spotifyId, remembered);
+		logger.warn(`Lien SoundCloud mémorisé indisponible pour ${id}: ${err.message}`);
+		return { url: remembered, result: null };
+	}
+}
+
 async function soundcloudFallbackDownload(song, id, sessionID, fallback, {
 	resolveSoundCloud = resolveSoundCloudTracksForSpotify,
 	downloadSoundCloud = downloadSoundCloudTrack
-} = {}) {
+} = {}, excludedUrl = null) {
 	try {
 		if (!canTrySoundCloudDownload(id, fallback)) return null;
+		// URL déjà essayée dans cette opération (pré-essai de download_spotify)
+		// : pas de nouveau lookup, elle est simplement exclue des candidats.
+		const remembered = excludedUrl
+			? { url: excludedUrl, result: null }
+			: await rememberedSoundCloudDownload(song, id, sessionID, fallback, { downloadSoundCloud });
+		if (remembered?.result) return remembered.result;
+		const failedUrl = remembered?.url ?? null;
 		const resolved = await resolveSoundCloud(song, {
 			soundcloudEnabled: fallback.enabled === true,
 			soundcloudClientId: String(fallback.clientId || ''),
@@ -227,6 +262,7 @@ async function soundcloudFallbackDownload(song, id, sessionID, fallback, {
 		});
 		const permalinks = [...new Set(Array.isArray(resolved) ? resolved : [resolved])]
 			.filter(url => typeof url === 'string' && url.startsWith('https://soundcloud.com/'))
+			.filter(url => url !== failedUrl)
 			.slice(0, 2);
 		if (permalinks.length === 0) return null;
 		await clearDownloadFailed(sessionID, id);
@@ -235,10 +271,13 @@ async function soundcloudFallbackDownload(song, id, sessionID, fallback, {
 			position += 1;
 			try {
 				logger.info(`Secours SoundCloud public (${position}/${permalinks.length}) pour ${id}`);
-				return await downloadSoundCloud(
+				const result = await downloadSoundCloud(
 					{ url: permalink, sessionId: String(sessionID), cacheId: String(id) },
 					{ musiqDir: MUSIQ_DIR, fullTrackOnly: true },
 				);
+				// Mémorisé seulement après un téléchargement réussi.
+				fallback?.resolutionCache?.record(spotifyTrackIdForSource(song), permalink);
+				return result;
 			} catch (err) {
 				logger.warn(`Source SoundCloud ${position} indisponible pour ${id}: ${err.message}`);
 			}
@@ -250,12 +289,12 @@ async function soundcloudFallbackDownload(song, id, sessionID, fallback, {
 	}
 }
 
-function onceSoundCloudDownload(song, id, sessionID, fallback, dependencies) {
+function onceSoundCloudDownload(song, id, sessionID, fallback, dependencies, excludedUrl = null) {
 	let attempted = false;
 	return async () => {
 		if (attempted) return null;
 		attempted = true;
-		return soundcloudFallbackDownload(song, id, sessionID, fallback, dependencies);
+		return soundcloudFallbackDownload(song, id, sessionID, fallback, dependencies, excludedUrl);
 	};
 }
 
@@ -340,9 +379,20 @@ export async function download_spotify(arg, sessionID, song = {}, {
 		logSpotifySource(song, forced, 'fichier', 'manuel');
 		return forcedResult;
 	}
+	// Titre Spotify déjà validé par un secours antérieur : le permalink
+	// SoundCloud mémorisé est essayé avant toute résolution YouTube (flags
+	// et blocage queue/preview identiques ; source manuelle prioritaire
+	// ci-dessus). Un échec invalide l'entrée — et l'URL reste exclue du
+	// secours de cette opération, sans nouveau lookup.
+	let rememberedFailureUrl = null;
+	if (canTrySoundCloudDownload(arg[1], soundcloudFallback)) {
+		const remembered = await rememberedSoundCloudDownload(song, arg[1], sessionID, soundcloudFallback, { downloadSoundCloud });
+		if (remembered?.result) return remembered.result;
+		rememberedFailureUrl = remembered?.url ?? null;
+	}
 	const excludeIds = [];
 	const trySoundCloud = onceSoundCloudDownload(song, arg[1], sessionID, soundcloudFallback,
-		{ resolveSoundCloud, downloadSoundCloud });
+		{ resolveSoundCloud, downloadSoundCloud }, rememberedFailureUrl);
 	let sawPremiumError = false;
 	let probedPremiumError = null;
 	let lastError = null;

@@ -2,55 +2,50 @@
 <html lang="fr">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#181818">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e0f13">
+  <title>YouPlayer</title>
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="YouPlayer">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <title>YouPlayer - Lecteur Audio</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=20261011-security">
+  <link rel="stylesheet" href="style.css?v=20261218-back-clear-review">
 </head>
 <body class="auth-required">
-<div id="auth-screen" class="auth-screen">
-  <form id="login-form" class="auth-panel">
+<section id="auth" class="auth auth-screen">
+  <form id="login-form" class="auth-panel auth-card">
     <h1>YouPlayer</h1>
-    <p>Connectez-vous pour acceder a vos playlists.</p>
+    <p>Connexion</p>
+    <p id="auth-hint" class="muted"></p>
+    <label id="auth-server-row" hidden>Nom du serveur
+        <input name="server_name" maxlength="60" value="Youplayer">
+    </label>
     <label>
-      Pseudo
-      <input type="text" id="login-pseudo" autocomplete="username" required>
+      Nom d'utilisateur
+      <input name="username" id="login-pseudo" autocomplete="username" required minlength="3" maxlength="32">
     </label>
     <label>
       Mot de passe
-      <input type="password" id="login-password" autocomplete="current-password" required>
+      <input name="password" id="login-password" type="password" autocomplete="current-password" required>
     </label>
     <button type="submit" class="btn-primary">Connexion</button>
-    <p id="login-error" class="error-msg" style="display:none"></p>
+    <p id="login-error" class="form-error error-msg" role="alert" style="display:none"></p>
   </form>
-</div>
+ </section>
 <div id="app-notice" class="app-notice" role="status" aria-live="polite" hidden></div>
 <div class="sidebar">
     <div class="logo">YouPlayer</div>
-    <div class="session-box">
-      <span id="session-user">Non connecte</span>
-      <button type="button" id="logout-button" class="btn-small">Se déconnecter</button>
-    </div>
 
     <nav class="menu">
-      <a href="#" data-view="accueil" class="nav-link active">Bibliothèque</a>
-      <a href="#" data-view="playlist" class="nav-link">Lecture en cours</a>
-      <a href="#" data-view="parametres" class="nav-link">Paramètres</a>
-      <a href="#" data-view="admin" class="nav-link nav-admin" hidden>Admin</a>
+      <a href="#" data-view="accueil" class="nav-link active"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V9.8L12 3l8 6.8V20h-5.6v-5.8H9.6V20Z"/></svg><span>Bibliothèque</span></a>
+      <a href="#" data-view="add_spotify" class="nav-link" aria-label="Rechercher sur Spotify, YouTube et SoundCloud"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3a7.5 7.5 0 1 1 0 15 7.46 7.46 0 0 1-4.6-1.6L3 19.5 4.5 21l2.9-2.9A7.46 7.46 0 0 0 10.5 18a7.5 7.5 0 0 1 0-15Zm0 2a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11Z"/></svg><span>Rechercher</span></a>
+      <a href="#" data-view="playlist" class="nav-link"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v10.6A3.5 3.5 0 1 0 11 17V7h8V3H9Z"/></svg><span>En cours</span></a>
+      <a href="#" data-view="parametres" class="nav-link"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.5A3.5 3.5 0 1 0 12 15.5 3.5 3.5 0 0 0 12 8.5Zm9.4 3.5c0 .6-.05 1.2-.15 1.7l2 1.55-1.9 3.3-2.35-.95a7.9 7.9 0 0 1-2.95 1.7l-.35 2.5h-3.8l-.35-2.5a7.9 7.9 0 0 1-2.95-1.7l-2.35.95-1.9-3.3 2-1.55a8.6 8.6 0 0 1 0-3.4l-2-1.55 1.9-3.3 2.35.95a7.9 7.9 0 0 1 2.95-1.7l.35-2.5h3.8l.35 2.5c1.05.4 2.05.95 2.95 1.7l2.35-.95 1.9 3.3-2 1.55c.1.5.15 1.1.15 1.7Z"/></svg><span>Paramètres</span></a>
+      <a href="#" data-view="admin" class="nav-link nav-admin" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z"/></svg><span>Admin</span></a>
       </nav>
-
-    <nav class="actions-add" aria-label="Ajouter de la musique">
-      <a href="#" data-view="add_youtube" class="nav-link btn-add" aria-label="Ajouter une musique YouTube">+ YouTube</a>
-      <a href="#" data-view="add_spotify" class="nav-link btn-add" aria-label="Ajouter une musique Spotify">+ Spotify</a>
-      <a href="#" data-view="add_soundcloud" class="nav-link btn-add" aria-label="Rechercher sur SoundCloud">SoundCloud</a>
-      <a href="#" data-view="add_local" class="nav-link btn-add" aria-label="Ajouter une musique locale">+ Mes fichiers</a>
-    </nav>
+      <div id="sidebar-playlists" class="sidebar-playlists" hidden aria-label="Mes playlists"></div>
   </div>
 
   <main class="main">
@@ -58,7 +53,13 @@
       <section id="view-accueil" class="view active">
         <h1>Ma bibliothèque</h1>
         <div class="library-toolbar">
-          <label>Rechercher dans ma bibliothèque<input id="library-search" type="search" placeholder="Titre, artiste ou playlist…" autocomplete="off"></label>
+          <div class="library-search-field">
+            <label for="library-search">Rechercher dans ma bibliothèque</label>
+            <span class="search-field-wrap">
+              <input id="library-search" type="search" placeholder="Titre, artiste ou playlist…" autocomplete="off">
+              <button type="button" class="search-clear" data-search-clear="library-search" aria-label="Effacer la recherche" hidden>×</button>
+            </span>
+          </div>
           <button id="library-search-tracks" type="button" class="btn-small">Chercher les titres</button>
           <label>Trier<select id="library-sort"><option value="recent">Dernières écoutes</option><option value="name">Nom</option><option value="count">Nombre de titres</option></select></label>
           <button id="library-rediscover" type="button" class="btn-small">Surprends-moi</button>
@@ -104,7 +105,10 @@
         <div class="playlist-view-layout">
           <div class="playlist-column">
             <div class="search-filter-container">
-              <input type="text" id="playlist-search" placeholder="Rechercher dans cette playlist...">
+              <span class="search-field-wrap">
+                <input type="text" id="playlist-search" placeholder="Rechercher dans cette playlist...">
+                <button type="button" class="search-clear" data-search-clear="playlist-search" aria-label="Effacer la recherche" hidden>×</button>
+              </span>
             </div>
             <ul id="playlist-list"></ul>
           </div>
@@ -121,23 +125,35 @@
       </section>
 
       <section id="view-add_spotify" class="view">
-        <h1>Spotify</h1>
+        <h1>Recherche</h1>
         <div id="spotify-explorer" class="spotify-explorer">
           <div class="spotify-topbar">
             <form class="spotify-search-form" data-spotify-search-form>
-              <input data-spotify-search-input type="search" aria-label="Rechercher sur Spotify" placeholder="Artiste, titre, album ou playlist" autocomplete="off">
-              <select data-spotify-search-filter class="spotify-search-filter" aria-label="Type de recherche Spotify">
+              <span class="search-field-wrap">
+                <input id="unified-search-input" data-spotify-search-input type="search" aria-label="Rechercher sur Spotify, YouTube et SoundCloud" placeholder="Un titre, un artiste, un album ou une playlist…" autocomplete="off">
+                <button type="button" class="search-clear" data-search-clear="unified-search-input" aria-label="Effacer la recherche" hidden>×</button>
+              </span>
+              <select data-spotify-search-filter class="spotify-search-filter" aria-label="Type de résultat">
                 <option value="all" selected>Tout</option>
                 <option value="tracks">Titres</option>
                 <option value="artists">Artistes</option>
                 <option value="playlists">Playlists</option>
               </select>
+              <details class="provider-details">
+                <summary>Sources</summary>
+                <fieldset class="provider-fieldset">
+                  <legend hidden>Sources de recherche</legend>
+                  <label class="provider-toggle"><input type="checkbox" data-provider="spotify" checked> Spotify</label>
+                  <label class="provider-toggle"><input type="checkbox" data-provider="youtube" checked> YouTube</label>
+                  <label class="provider-toggle"><input type="checkbox" data-provider="soundcloud" checked> SoundCloud</label>
+                </fieldset>
+              </details>
               <button type="submit" class="btn-primary">Rechercher</button>
             </form>
           </div>
 
           <details class="spotify-options">
-            <summary>Ouvrir un lien et options d’import</summary>
+            <summary>Liens Spotify et options d’import</summary>
             <div class="spotify-sidebar-panel">
               <form class="spotify-quick-form" data-spotify-playlist-open-form>
                 <label for="spotify-playlist-url">Playlist</label>
@@ -161,7 +177,7 @@
               <div class="spotify-results" data-spotify-results></div>
             </section>
 
-            <aside class="spotify-detail-panel" data-spotify-detail>
+            <aside class="spotify-detail-panel" data-spotify-detail hidden>
               <div class="spotify-detail-empty">Aucune sélection</div>
             </aside>
           </div>
@@ -176,7 +192,10 @@
           <form id="youtube-search-form" class="youtube-search" role="search">
             <label for="query_yt">Rechercher sur YouTube</label>
             <div class="youtube-search-field">
-              <input type="search" id="query_yt" placeholder="Un artiste, un titre…" autocomplete="off" required>
+              <span class="search-field-wrap">
+                <input type="search" id="query_yt" placeholder="Un artiste, un titre…" autocomplete="off" required>
+                <button type="button" class="search-clear" data-search-clear="query_yt" aria-label="Effacer la recherche" hidden>×</button>
+              </span>
               <select id="youtube-search-filter" aria-label="Type de recherche YouTube">
                 <option value="all" selected>Tout</option>
                 <option value="video">Titres</option>
@@ -200,7 +219,10 @@
           <form id="soundcloud-search-form" class="youtube-search" role="search">
             <label for="query_sc">Rechercher sur SoundCloud</label>
             <div class="youtube-search-field">
-              <input type="search" id="query_sc" placeholder="Un titre, un artiste…" maxlength="120" autocomplete="off" required disabled>
+              <span class="search-field-wrap">
+                <input type="search" id="query_sc" placeholder="Un titre, un artiste…" maxlength="120" autocomplete="off" required disabled>
+                <button type="button" class="search-clear" data-search-clear="query_sc" aria-label="Effacer la recherche" hidden>×</button>
+              </span>
               <button type="submit" id="btn-search-sc" class="btn-primary" disabled>Rechercher</button>
             </div>
           </form>
@@ -220,7 +242,20 @@
 
       <section id="view-parametres" class="view">
         <h1>Paramètres</h1>
+        <div class="session-box">
+          <span id="session-user">Non connecte</span>
+          <button type="button" id="logout-button" class="btn-small">Se déconnecter</button>
+        </div>
         <div class="settings-list">
+          <section class="settings-panel" aria-label="Ajouter une musique locale">
+            <h2>Mes fichiers</h2>
+            <a href="#" data-view="add_local" class="nav-link btn-small">+ Ajouter une musique locale</a>
+          </section>
+          <section class="settings-panel music-search-settings" aria-label="Recherches par service">
+            <h2>Recherches par service</h2>
+            <a href="#" data-view="add_youtube" class="nav-link btn-small">Rechercher sur YouTube</a>
+            <a href="#" data-view="add_soundcloud" class="nav-link btn-small">Rechercher sur SoundCloud</a>
+          </section>
           <div class="setting-row" id="crossfade-setting">
             <label for="crossfade-duration">Fondu enchaîné</label>
             <input type="range" id="crossfade-duration" min="0" max="10" step="1" value="5">
@@ -349,16 +384,6 @@
             <p id="admin-integrations-last-check" class="muted" aria-live="polite">Aucune vérification effectuée.</p>
             <button id="admin-integrations-check" type="button" class="btn-small">Vérifier les connexions</button>
             <p class="muted">Les contrôles sont lancés uniquement avec ce bouton et utilisent un peu de quota YouTube. OAuth vérifie les identifiants de l’application, pas une connexion personnelle.</p>
-          </section>
-          <section class="admin-panel" aria-labelledby="admin-config-title">
-            <h2 id="admin-config-title">Configuration locale</h2>
-            <p class="muted">Les valeurs restent sur le serveur. Saisissez uniquement celles à remplacer ; les champs vides restent inchangés. Le redémarrage interrompt brièvement la lecture et un changement du secret de session déconnecte les utilisateurs.</p>
-            <p class="muted">Le pseudo et le mot de passe admin dans ce fichier servent à créer le premier compte. Pour modifier un compte existant, utilisez l’onglet Comptes.</p>
-            <form id="admin-config-form">
-              <div id="admin-config-fields"></div>
-              <button type="submit" class="btn-primary">Enregistrer et appliquer</button>
-            </form>
-            <p id="admin-config-status" role="status" aria-live="polite"></p>
           </section>
         </div>
         <div id="admin-pane-accounts" class="admin-layout admin-tab-panel" role="tabpanel" aria-labelledby="admin-tab-accounts" tabindex="0" hidden>
@@ -583,6 +608,6 @@
   </dialog>
   </main>
 
-  <script src="app.js?v=20261012-playback-resume" type="module"></script>
+  <script src="app.js" type="module"></script>
 </body>
 </html>

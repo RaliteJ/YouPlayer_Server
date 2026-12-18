@@ -1,6 +1,94 @@
-import { LIKED_PLAYLIST, spotifyArtists, matchSpotifyArtist } from './client-utils.js';
+import { LIKED_PLAYLIST, spotifyArtists, matchSpotifyArtist, normalizeMusicText } from './client-utils.js';
 import { spotifyBrowserBridge } from "./spotify-browser-bridge.js";
-import { artistLinksMarkup } from './artist-view.js';
+import { artistLinksMarkup, soundcloudTrackPermalink } from './artist-view.js';
+// Ordre du mélange « Titres » : Spotify d'abord (ses clés s'inscrivent en
+// premier, donc un doublon externe ne remplace jamais la version Spotify),
+// puis alternance des sources externes. Pur et exporté pour les tests.
+export function mixTitlesSpotifyFirst(spotifyNodes, externalSources, keyOf) {
+	const seen = new Set();
+	const mixed = [];
+	const take = (node) => {
+		const key = keyOf(node);
+		if (key && seen.has(key)) return;
+		if (key) seen.add(key);
+		mixed.push(node);
+	};
+	for (const node of spotifyNodes) take(node);
+	const sources = externalSources.map((nodes) => ({ nodes, cursor: 0 }));
+	while (sources.some(source => source.cursor < source.nodes.length)) {
+		for (const source of sources) {
+			if (source.cursor < source.nodes.length) take(source.nodes[source.cursor++]);
+		}
+	}
+	return mixed;
+}
+
+// Pertinence textuelle du mélange : les nœuds dont titre+artiste contiennent
+// TOUS les termes normalisés de la requête passent devant les approximatifs ;
+// à pertinence égale, l'ordre relatif (Spotify d'abord, puis alternance) est
+// conservé (tri stable). À appliquer AVANT la dédup pour qu'un vrai match
+// externe ne soit jamais masqué par un hors-sujet homonyme.
+export function orderMixedByRelevance(nodes, matchesQuery) {
+	const levels = new Map(nodes.map(node => [node, matchesQuery(node) ? 0 : 1]));
+	return nodes.slice().sort((a, b) => levels.get(a) - levels.get(b));
+}
+
+// Artistes SoundCloud dérivés des correspondances fiables uniquement : le
+// nom (libellé du bouton ou slug de profil) doit compter pour la requête ;
+// déduplication par slug de profil (pas par URL de morceau) ; permalink
+// canonique réutilisé (soundcloudTrackPermalink) — rien d'inventé.
+export function collectSoundCloudArtistEntries(soundcloudCards, tokens) {
+	const entries = [];
+	const seen = new Set();
+	for (const card of (Array.isArray(soundcloudCards) ? soundcloudCards : [])) {
+		const buttons = card?.querySelectorAll?.('[data-soundcloud-artist-url]') || [];
+		for (const button of buttons) {
+			const permalink = soundcloudTrackPermalink(button.dataset?.soundcloudArtistUrl);
+			if (!permalink) continue;
+			const slug = permalink.slice("https://soundcloud.com/".length).split("/")[0];
+			if (!slug || seen.has(slug)) continue;
+			const label = String(button.textContent || "").trim();
+			const identity = normalizeMusicText(`${label} ${slug}`);
+			if (tokens.length && !tokens.every(token => identity.includes(token))) continue;
+			seen.add(slug);
+			entries.push({ permalink, slug, label });
+		}
+	}
+	return entries;
+}
+
+// Artistes YouTube dérivés des résultats chaîne réels : identifiants UC
+// validés, photo VRAIE de chaîne (jamais une miniature de vidéo), nom
+// comptant pour la requête, dédup par UC. Sans résultat chaîne, repli sur
+// les vidéos : compte seul (aucune image), même dédup et filtrage.
+export function collectYoutubeArtistEntries(channelItems, videoCards, tokens) {
+	const entries = [];
+	const seen = new Set();
+	for (const item of (Array.isArray(channelItems) ? channelItems : [])) {
+		const channelId = item?.id?.channelId || '';
+		if (!/^UC[\w-]{22}$/.test(channelId) || seen.has(channelId)) continue;
+		const name = String(item?.snippet?.title || '').trim();
+		if (!name) continue;
+		if (tokens.length && !tokens.every(token => normalizeMusicText(name).includes(token))) continue;
+		seen.add(channelId);
+		entries.push({
+			channelId, name,
+			thumbnail: item?.snippet?.thumbnails?.medium?.url || item?.snippet?.thumbnails?.default?.url || ''
+		});
+	}
+	if (entries.length) return entries;
+	for (const card of (Array.isArray(videoCards) ? videoCards : [])) {
+		const button = card?.querySelector?.('[data-channel-profile]');
+		const channelId = button?.dataset?.channelProfile || '';
+		if (!/^UC[\w-]{22}$/.test(channelId) || seen.has(channelId)) continue;
+		const name = String(button?.dataset?.channelTitle || '').trim();
+		if (!name) continue;
+		if (tokens.length && !tokens.every(token => normalizeMusicText(name).includes(token))) continue;
+		seen.add(channelId);
+		entries.push({ channelId, name, thumbnail: '' });
+	}
+	return entries;
+}
 
 export function createSpotifyExplorer({
 	root,
@@ -19,6 +107,12 @@ export function createSpotifyExplorer({
 	renderLikeButtons = () => {},
 	showNotice,
 	getCurrentUser = () => null,
+	fetchExternalTracks = null,
+	soundcloudArtistPhoto = null,
+	openChannelProfile = () => {},
+	closeChannelProfile = () => {},
+	applyTitleScrolling = () => {},
+	releaseTitleScrolling = () => {},
 	browserBridge = spotifyBrowserBridge
 }) {
 	const pageRoot = root.ownerDocument || root;
@@ -208,7 +302,7 @@ export function createSpotifyExplorer({
 		};
 	}
 
-	function renderEntityCard(type, entity) {
+	function renderEntityCard(type, entity, sourceBadge = null) {
 		rememberEntity(type, entity);
 		const url = imageUrl(entity.images || []);
 		const subtitle = {
@@ -217,21 +311,23 @@ export function createSpotifyExplorer({
 			playlist: escapeHtml(entity.owner?.display_name || "Playlist"),
 			track: artistLinksMarkup({ spotifyArtists: entity.artists, artist: artistNames(entity.artists || []), type: "spotify" })
 		}[type] || "";
+		const badge = sourceBadge ? `<span class="source-badge source-spotify" title="Source : ${escapeHtml(sourceBadge)}">${escapeHtml(sourceBadge)}</span>` : "";
 
 		return `
 			<div class="spotify-entity-card" role="button" tabindex="0" data-entity-type="${type}" data-entity-id="${escapeHtml(entity.id)}">
 				${coverMarkup(url, type === "artist" ? "artist" : "", entity.name)}
-				<span class="spotify-card-title">${escapeHtml(entity.name || "Sans titre")}</span>
+				<span class="spotify-card-title">${escapeHtml(entity.name || "Sans titre")}${badge}</span>
 				<span class="spotify-card-meta">${subtitle}</span>
 			</div>
 		`;
 	}
 
-	function renderTrackRows(tracks = []) {
+	function renderTrackRows(tracks = [], { sourceBadge = null, forceList = false } = {}) {
 		if (!tracks.length) {
-			return `<p class="muted">Aucun titre.</p>`;
+			return forceList ? `<div class="spotify-track-list"></div>` : `<p class="muted">Aucun titre.</p>`;
 		}
 
+		const badge = sourceBadge ? `<span class="source-badge source-spotify" title="Source : ${escapeHtml(sourceBadge)}">${escapeHtml(sourceBadge)}</span>` : "";
 		return `
 			<div class="spotify-track-list">
 				${tracks.map((track, index) => {
@@ -243,6 +339,7 @@ export function createSpotifyExplorer({
 							<div class="spotify-track-main">
 								<span class="spotify-track-title">${escapeHtml(track.name || "Sans titre")}</span>
 								<span class="spotify-track-artist">${artistLinks(track.artists || [])}</span>
+								${badge}
 							</div>
 							<span class="spotify-track-album">${escapeHtml(album)}</span>
 							<span class="spotify-track-time">${formatDuration(track.duration_ms)}</span>
@@ -293,49 +390,333 @@ export function createSpotifyExplorer({
 		`;
 	}
 
-	function renderSearch(data, filter = "all") {
+	function renderSearch(data, filter = "all", external = null, mixedMode = false, query = "") {
 		state.currentPlaylist = null;
 		state.currentCollectionType = null;
 		state.currentPlaylistTracks = [];
+		hideDetail();
 
 		const tracks = (data.tracks?.items || []).filter(Boolean);
 		const playlists = (data.playlists?.items || []).filter(Boolean);
 		const albums = (data.albums?.items || []).filter(Boolean);
 		const artists = (data.artists?.items || []).filter(Boolean);
 
+		// Recherche mixte : la pastille Spotify habille toutes les cartes de
+		// résultat (y compris filtres Artistes/Playlists) ; détails et imports
+		// restent sans pastille.
+		const badge = mixedMode ? "Spotify" : null;
+		// En « Tout » mixte : playlists/albums/artistes réduits à leurs
+		// correspondances textuelles (titre + artiste) ; une catégorie sans
+		// correspondance est omise — jamais un hors-sujet noyé. Hors mixte
+		// (sans intégration ou filtres ciblés) : rendu historique inchangé.
+		const tokens = mixedMode ? queryTokensOf(query) : [];
+		const itemMatches = item => {
+			const text = normalizeMusicText([item.name || "", artistNames(item.artists || [])].join(" "));
+			return tokens.length === 0 || tokens.every(token => text.includes(token));
+		};
+		const visiblePlaylists = mixedMode ? playlists.filter(itemMatches) : playlists;
+		const visibleAlbums = mixedMode ? albums.filter(itemMatches) : albums;
+		const visibleArtists = mixedMode ? artists.filter(itemMatches) : artists;
+
 		// A category view keeps the exact sections, rows and cards of the
 		// full rendering; only the displayed section changes.
 		const filterKey = ["tracks", "artists", "playlists"].includes(filter) ? filter : "all";
 		if (filterKey !== "all") {
 			const sections = {
-				tracks: tracks.length
-					? [renderSection("Titres", renderTrackRows(tracks), `${formatNumber(tracks.length)} titre(s)`)]
+				tracks: mixedMode || tracks.length
+					? [renderSection("Titres", renderTrackRows(tracks, { sourceBadge: badge, forceList: mixedMode }))]
 					: ["<p class=\"muted\">Aucun titre ne correspond. Essaie « Tout » pour élargir la recherche.</p>"],
-				artists: artists.length
-					? [renderSection("Artistes", `<div class="spotify-entity-grid">${artists.map((item) => renderEntityCard("artist", item)).join("")}</div>`)]
-					: ["<p class=\"muted\">Aucun artiste ne correspond. Essaie « Tout » pour élargir la recherche.</p>"],
-				playlists: playlists.length
-					? [renderSection("Playlists", `<div class="spotify-entity-grid">${playlists.map((item) => renderEntityCard("playlist", item)).join("")}</div>`)]
+				artists: visibleArtists.length
+					? [renderSection("Artistes", `<div class="spotify-entity-grid">${visibleArtists.map((item) => renderEntityCard("artist", item, badge)).join("")}</div>`)]
+					: ["<p class=\"muted\" data-artists-empty>Aucun artiste ne correspond. Essaie « Tout » pour élargir la recherche.</p>"],
+				playlists: visiblePlaylists.length
+					? [renderSection("Playlists", `<div class="spotify-entity-grid">${visiblePlaylists.map((item) => renderEntityCard("playlist", item, badge)).join("")}</div>`)]
 					: ["<p class=\"muted\">Aucune playlist ne correspond. Essaie « Tout » pour élargir la recherche.</p>"]
 			};
 			els.results.innerHTML = sections[filterKey].join("");
 			bindTrackRows();
+			if (mixedMode) {
+				// Filtre Titres : mélange des titres externes seulement.
+				if (filterKey === "tracks") mixExternalIntoTitles(external, tokens);
+				// Filtre Artistes : dérivation des artistes externes seulement
+				// (jamais dans la vue Titres).
+				if (filterKey === "artists") {
+					appendDerivedYoutubeArtists(external, tokens);
+					appendDerivedSoundCloudArtists(external, tokens);
+				}
+			}
 			return;
 		}
 
-		const topCards = [
-			...tracks.slice(0, 2).map((item) => ["track", item]),
-			...playlists.slice(0, 2).map((item) => ["playlist", item])
-		];
+		// En mixte, les meilleurs résultats ne répètent pas les titres
+		// et ne montrent que des correspondances réelles : les playlists
+		// hors requête n'y entrent jamais (section omise si vide).
+		const topCards = mixedMode
+			? visiblePlaylists.slice(0, 2).map((item) => ["playlist", item])
+			: [
+				...tracks.slice(0, 2).map((item) => ["track", item]),
+				...playlists.slice(0, 2).map((item) => ["playlist", item])
+			];
 
 		els.results.innerHTML = [
-			renderSection("Meilleurs résultats", `<div class="spotify-entity-grid">${topCards.map(([type, item]) => renderEntityCard(type, item)).join("")}</div>`),
-			renderSection("Titres", renderTrackRows(tracks.slice(0, 10)), `${formatNumber(data.tracks?.total || tracks.length)} résultats`),
-			renderSection("Playlists", `<div class="spotify-entity-grid">${playlists.map((item) => renderEntityCard("playlist", item)).join("")}</div>`),
-			renderSection("Albums", `<div class="spotify-entity-grid">${albums.map((item) => renderEntityCard("album", item)).join("")}</div>`),
-			renderSection("Artistes", `<div class="spotify-entity-grid">${artists.map((item) => renderEntityCard("artist", item)).join("")}</div>`)
+			!mixedMode || topCards.length
+				? renderSection("Meilleurs résultats", `<div class="spotify-entity-grid">${topCards.map(([type, item]) => renderEntityCard(type, item, badge)).join("")}</div>`)
+				: "",
+			renderSection("Titres", renderTrackRows(mixedMode ? tracks : tracks.slice(0, 10), { sourceBadge: badge, forceList: mixedMode }),
+				mixedMode ? "" : `${formatNumber(data.tracks?.total || tracks.length)} résultats`),
+			...(!mixedMode || visiblePlaylists.length
+				? [renderSection("Playlists", `<div class="spotify-entity-grid">${visiblePlaylists.map((item) => renderEntityCard("playlist", item, badge)).join("")}</div>`)]
+				: []),
+			...(!mixedMode || visibleAlbums.length
+				? [renderSection("Albums", `<div class="spotify-entity-grid">${visibleAlbums.map((item) => renderEntityCard("album", item, badge)).join("")}</div>`)]
+				: []),
+			...(!mixedMode || visibleArtists.length
+				? [renderSection("Artistes", `<div class="spotify-entity-grid">${visibleArtists.map((item) => renderEntityCard("artist", item, badge)).join("")}</div>`)]
+				: [])
 		].join("");
 		bindTrackRows();
+		// Le filtre ici est « all » (branche dédiée) : les dérivations s'appliquent.
+		if (mixedMode) {
+			appendDerivedYoutubeArtists(external, tokens);
+			appendDerivedSoundCloudArtists(external, tokens);
+			mixExternalIntoTitles(external, tokens);
+		}
+	}
+
+	// Liste « Titres » mixte : les cartes YouTube/SoundCloud (éléments DOM
+	// prêts) entrelacent les rangées Spotify en round-robin. La pastille
+	// source vit en flux (spotify-track-main / youtube-card-copy) et le
+	// style de liste s'applique même quand Spotify est seul ; l'observateur
+	// de titres reste attaché à els.results, clé stable.
+	// Pertinence d'abord (tous les termes de la requête dans titre+artiste),
+	// dédoublonnage ensuite par titre normalisé : le premier arrivé gagne.
+	const mixedTitleKey = node =>
+		String(node?.querySelector(".spotify-track-title, .track-title")?.textContent || "")
+			.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+			.toLowerCase().replace(/\s+/g, " ").trim();
+
+	// Pertinence textuelle partagée : tokens normalisés de la requête,
+	// correspondance titre + artiste/chaîne.
+	const queryTokensOf = query => String(query || "").split(/\s+/)
+		.map(token => normalizeMusicText(token)).filter(Boolean);
+	const cardTextMatches = (node, tokens) => tokens.length === 0 || tokens.every(token =>
+		normalizeMusicText([
+			node?.querySelector(".spotify-track-title, .track-title")?.textContent || "",
+			node?.querySelector(".spotify-track-artist, .youtube-channel")?.textContent || ""
+		].join(" ")).includes(token));
+
+	function mixExternalIntoTitles(external, tokens = []) {
+		const list = els.results.querySelector(".spotify-track-list");
+		if (!list) return;
+		list.classList.add("unified-track-list");
+		const sources = [
+			{ nodes: [...list.querySelectorAll(".spotify-track-row")], cursor: 0 },
+			{ nodes: [...(external?.youtube?.cards || [])], cursor: 0, provider: "youtube" },
+			{ nodes: [...(external?.soundcloud?.cards || [])], cursor: 0, provider: "soundcloud" }
+		];
+		for (const source of sources.slice(1)) {
+			for (const card of source.nodes) {
+				card?.querySelector(".youtube-card-copy")
+					?.insertAdjacentHTML("beforeend", `<span class="source-badge source-${source.provider}" title="Source : ${source.provider === "youtube" ? "YouTube" : "SoundCloud"}">${source.provider === "youtube" ? "YouTube" : "SoundCloud"}</span>`);
+			}
+		}
+		// Ordre fournisseur : Spotify d'abord, puis alternance des externes —
+		// priorité Spotify et ordre stable conservés à pertinence égale.
+		const externals = sources.slice(1).map(source => source.nodes);
+		const alternated = [];
+		for (let index = 0; index < Math.max(0, ...externals.map(nodes => nodes.length)); index++) {
+			for (const nodes of externals) {
+				if (index < nodes.length) alternated.push(nodes[index]);
+			}
+		}
+		const candidates = [...sources[0].nodes, ...alternated];
+		// Pertinence AVANT dédup : tous les termes normalisés de la requête
+		// dans titre+artiste remontent — un vrai match externe n'est jamais
+		// masqué par un hors-sujet homonyme.
+		const ordered = orderMixedByRelevance(candidates, node => cardTextMatches(node, tokens));
+		// Résultats réels seulement quand ils existent : les hors-sujet
+		// quittent la liste ; repli complet sinon (pagination 10 conservée).
+		const real = tokens.length ? ordered.filter(node => cardTextMatches(node, tokens)) : ordered;
+		const selected = real.length ? real : ordered;
+		// Dédup : premier arrivé gagne (à pertinence égale, Spotify d'abord).
+		const seen = new Set();
+		const mixed = [];
+		for (const node of selected) {
+			const key = mixedTitleKey(node);
+			if (key && seen.has(key)) continue;
+			if (key) seen.add(key);
+			mixed.push(node);
+		}
+		// Pagination : 10 titres visibles au départ ; « Afficher plus de titres »
+		// ajoute des tranches de 10 et disparaît à épuisement. Les nœuds et
+		// leurs listeners sont conservés entre les tranches.
+		const all = mixed;
+		let cursor = Math.min(10, all.length);
+		const more = document.createElement("button");
+		more.type = "button";
+		more.className = "muted show-more-titles";
+		more.textContent = "▾";
+		more.title = "Afficher plus de titres";
+		more.setAttribute("aria-label", "Afficher plus de titres");
+		const refresh = () => {
+			if (!all.length) {
+				const empty = document.createElement("p");
+				empty.className = "muted";
+				empty.textContent = "Aucun titre trouvé";
+				list.replaceChildren(empty);
+				return;
+			}
+			list.replaceChildren(...all.slice(0, cursor), ...(cursor < all.length ? [more] : []));
+			applyTitleScrolling(els.results);
+		};
+		more.addEventListener("click", () => {
+			cursor = Math.min(cursor + 10, all.length);
+			refresh();
+		});
+		refresh();
+	}
+
+	// Cartes artistes SoundCloud dérivées des correspondances fiables
+	// uniquement : le nom (libellé ou slug) compte pour la requête, dédup par
+	// slug de profil, bouton sans data-entity-type (la capture globale du lien
+	// artiste ouvre la fiche, sans lecture). Pastille orange ; placeholder ♫ —
+	// jamais une pochette de titre. Les photos réelles arrivent en best effort
+	// asynchrone (endpoint fiche existant), max 3, garde compte/génération et
+	// nœuds vivants.
+	function appendDerivedSoundCloudArtists(external, tokens = []) {
+		const realCards = (external?.soundcloud?.cards || []).filter(card => cardTextMatches(card, tokens));
+		const entries = collectSoundCloudArtistEntries(realCards, tokens);
+		if (!entries.length) return;
+		// Des artistes réels existent : le message vide contradictoire s'efface.
+		els.results.querySelector("[data-artists-empty]")?.remove();
+		const pendingAvatars = [];
+		const cards = entries.map(entry => {
+			const card = document.createElement("div");
+			card.className = "spotify-entity-card is-static";
+			const wrap = document.createElement("span");
+			wrap.className = "soundcloud-avatar-wrap";
+			const placeholder = document.createElement("span");
+			placeholder.className = "soundcloud-avatar-placeholder";
+			placeholder.textContent = "♫";
+			wrap.append(placeholder);
+			const button = document.createElement("button");
+			button.type = "button";
+			button.className = "track-artist-link soundcloud-artist-entry";
+			button.dataset.soundcloudArtistUrl = entry.permalink;
+			button.title = `Voir ${entry.label} dans YouPlayer`;
+			button.textContent = entry.label;
+			const badge = document.createElement("span");
+			badge.className = "source-badge source-soundcloud";
+			badge.title = "Source : SoundCloud";
+			badge.textContent = "SoundCloud";
+			card.append(wrap, button, badge);
+			pendingAvatars.push({ placeholder, slug: entry.slug });
+			return card;
+		});
+		let section = [...els.results.querySelectorAll(".spotify-section")]
+			.find(item => item.querySelector(".spotify-section-head h2")?.textContent === "Artistes");
+		if (!section) {
+			section = document.createElement("section");
+			section.className = "spotify-section";
+			const head = document.createElement("div");
+			head.className = "spotify-section-head";
+			head.append(Object.assign(document.createElement("h2"), { textContent: "Artistes" }));
+			section.append(head);
+			els.results.append(section);
+		}
+		const grid = document.createElement("div");
+		grid.className = "spotify-entity-grid";
+		grid.append(...cards);
+		section.append(grid);
+		// Photos réelles : le GET /soundcloud/artist/:slug existant, seul un
+		// média sndcdn validé ressort — jamais une pochette de titre.
+		const isCurrent = requestGuard();
+		const account = getCurrentUser()?.id;
+		for (const { placeholder, slug } of pendingAvatars.slice(0, 3)) {
+			void (async () => {
+				const url = await soundcloudArtistPhoto?.(slug);
+				if (!url || !isCurrent() || getCurrentUser()?.id !== account
+					|| !placeholder.isConnected) return;
+				const image = document.createElement("img");
+				image.src = url;
+				image.alt = "";
+				image.loading = "lazy";
+				image.decoding = "async";
+				image.onerror = () => image.remove();
+				placeholder.replaceChildren(image);
+			})();
+		}
+	}
+
+	// Cartes artistes YouTube dérivées des résultats chaîne réels : photo
+	// vraie de chaîne (jamais une miniature de vidéo), identifiants UC
+	// validés, nom comptant, dédup par UC ; repli vidéos = compte seul. Le
+	// clic ouvre la fiche native (retour à la recherche unifiée, aucune
+	// lecture).
+	function appendDerivedYoutubeArtists(external, tokens = []) {
+		const entries = collectYoutubeArtistEntries(
+			external?.youtube?.channels || [], external?.youtube?.cards || [], tokens);
+		if (!entries.length) return;
+		const cards = entries.map(entry => {
+			const card = document.createElement("div");
+			card.className = "spotify-entity-card is-static";
+			if (entry.thumbnail && /^https:\/\//.test(entry.thumbnail)) {
+				const image = document.createElement("img");
+				image.className = "youtube-artist-avatar";
+				image.src = entry.thumbnail;
+				image.alt = "";
+				image.loading = "lazy";
+				image.decoding = "async";
+				image.onerror = () => image.remove();
+				card.append(image);
+			} else {
+				const wrap = document.createElement("span");
+				wrap.className = "soundcloud-avatar-wrap";
+				wrap.append(Object.assign(document.createElement("span"),
+					{ className: "soundcloud-avatar-placeholder", textContent: "♫" }));
+				card.append(wrap);
+			}
+			const button = document.createElement("button");
+			button.type = "button";
+			button.className = "track-artist-link youtube-artist-entry";
+			button.dataset.channelProfile = entry.channelId;
+			button.dataset.channelTitle = entry.name;
+			button.dataset.channelThumb = entry.thumbnail;
+			button.title = `Voir ${entry.name}`;
+			button.textContent = entry.name;
+			const badge = document.createElement("span");
+			badge.className = "source-badge source-youtube";
+			badge.title = "Source : YouTube";
+			badge.textContent = "YouTube";
+			card.append(button, badge);
+			return card;
+		});
+		let section = [...els.results.querySelectorAll(".spotify-section")]
+			.find(item => item.querySelector(".spotify-section-head h2")?.textContent === "Artistes");
+		if (!section) {
+			section = document.createElement("section");
+			section.className = "spotify-section";
+			const head = document.createElement("div");
+			head.className = "spotify-section-head";
+			head.append(Object.assign(document.createElement("h2"), { textContent: "Artistes" }));
+			section.append(head);
+			els.results.append(section);
+		}
+		const grid = document.createElement("div");
+		grid.className = "spotify-entity-grid";
+		grid.append(...cards);
+		section.append(grid);
+		grid.querySelectorAll("[data-channel-profile]").forEach(button => {
+			button.onclick = event => {
+				event.stopPropagation();
+				openChannelProfile?.({
+					channelId: button.dataset.channelProfile,
+					title: button.dataset.channelTitle,
+					thumbnail: button.dataset.channelThumb,
+					container: els.results
+				});
+			};
+		});
 	}
 
 	function renderPlaylist(playlist, reset = true) {
@@ -346,6 +727,19 @@ export function createSpotifyExplorer({
 			.map((item) => item && ("track" in item ? item.track : item))
 			.filter(Boolean);
 		state.currentPlaylistTotal = playlist.tracks?.total || playlist.total || state.currentPlaylistTracks.length;
+		// Métadonnées fiables seulement : résumé connu puis pochette réelle
+		// du premier titre — jamais de données fabriquées ; le libellé
+		// générique remplace le slug de secours « spotify-playlist ».
+		const summary = state.entities.get(`playlist:${playlist.id}`) || {};
+		const displayName = playlist.name && playlist.name !== "spotify-playlist" ? playlist.name
+			: (summary.name || "Playlist Spotify");
+		const realImages = (playlist.images || []).filter(image => image?.url).length
+			? playlist.images
+			: (summary.images?.length ? summary.images : []);
+		if (!realImages.length && state.currentPlaylistTracks[0]?.album?.images?.[0]?.url) {
+			realImages.push(...state.currentPlaylistTracks[0].album.images);
+		}
+		const displayPlaylist = { ...playlist, name: displayName, images: realImages };
 		if (reset) {
 			state.playlistVisibleCount = 50;
 			const page = playlist.tracks || playlist;
@@ -364,12 +758,13 @@ export function createSpotifyExplorer({
 		const actions = `
 			<button class="btn-primary" type="button" data-play-current ${!state.currentPlaylistTracks.length ? 'disabled' : ''}>Lire la playlist</button>
 			<button class="btn-primary" type="button" data-import-current>Importer</button>
-			<a class="btn-small" href="${escapeHtml(playlist.external_urls?.spotify || spotifyUrl("playlist", playlist.id))}" target="_blank" rel="noreferrer">Ouvrir Spotify</a>
+			<a class="btn-small" href="${escapeHtml(displayPlaylist.external_urls?.spotify || spotifyUrl("playlist", playlist.id))}" target="_blank" rel="noreferrer">Ouvrir Spotify</a>
 		`;
 
 		const canLoadMore = visibleTracks.length < state.currentPlaylistTracks.length || state.playlistNextOffset !== null;
+		hideDetail();
 		els.results.innerHTML = [
-			heroMarkup(playlist, "Playlist", meta, actions),
+			heroMarkup(displayPlaylist, "Playlist", meta, actions),
 			renderSection("Titres", renderTrackRows(visibleTracks), `${formatNumber(visibleTracks.length)} / ${formatNumber(state.currentPlaylistTotal)}`),
 			canLoadMore ? `<p class="muted" data-playlist-scroll-hint>Défile pour afficher les titres suivants.</p>` : ""
 		].join("");
@@ -409,6 +804,7 @@ export function createSpotifyExplorer({
 	function renderAlbum(album) {
 		state.currentPlaylist = album;
 		state.currentCollectionType = "album";
+		hideDetail();
 
 		const tracks = (album.tracks?.items || []).map((track) => ({
 			...track,
@@ -438,6 +834,7 @@ export function createSpotifyExplorer({
 		state.currentPlaylist = null;
 		state.currentCollectionType = null;
 		state.currentPlaylistTracks = [];
+		hideDetail();
 
 		const artist = data.artist;
 		const meta = [
@@ -496,8 +893,25 @@ export function createSpotifyExplorer({
 		setStatus("");
 	}
 
+	// Le panneau détail n'existe que pour une vraie fiche (titre) : il est
+	// caché et vidé sur toute action de recherche ou de collection.
+	function hideDetail() {
+		if (!els.detailPanel) return;
+		els.detailPanel.hidden = true;
+		els.detailPanel.innerHTML = '<div class="spotify-detail-empty">Aucune sélection</div>';
+		// La présentation « fiche ouverte » ne survit jamais à une réécriture
+		// des résultats (une classe résiduelle masquerait tout) ; appels sûrs
+		// pour les vieux fake DOM des tests.
+		els.results?.classList?.remove?.("channel-profile-open");
+	}
+
 	function showDetail(type, entity) {
 		if (!entity) return;
+		if (type !== "track") {
+			// Playlist/album/artiste : la vue plein écran remplace le détail.
+			hideDetail();
+			return;
+		}
 		const url = imageUrl(entity.images || entity.album?.images || []);
 		const external = entity.external_urls?.spotify || spotifyUrl(type, entity.id);
 		const subtitle = type === "track"
@@ -521,6 +935,7 @@ export function createSpotifyExplorer({
 				</div>
 			</div>
 		`;
+		els.detailPanel.hidden = false;
 	}
 
 	function updateAccountState() {
@@ -606,25 +1021,78 @@ export function createSpotifyExplorer({
 		return playlists || {};
 	}
 
-	async function runSearch(query, filter = "all") {
-		const isCurrent = requestGuard(true);
-		setStatus("Recherche...");
-		let data;
+	async function fetchSpotifySearch(query) {
 		if (state.browserBridgeStatus?.authenticated && state.browserBridgeStatus?.tokenCaptured) {
 			try {
-				data = await browserSpotifyRequest("search", { query, limit: 16 });
-				if (!isCurrent()) return;
-				data = await completeArtistImages(data, "search", { query, limit: 16 });
+				const data = await browserSpotifyRequest("search", { query, limit: 16 });
+				return await completeArtistImages(data, "search", { query, limit: 16 });
 			} catch {
-				if (!isCurrent()) return;
-				data = await spotifyRequest("search", { query, limit: 16 });
+				// Le pont échoue : la recherche publique prend le relais ci-dessous.
 			}
-		} else {
-			data = await spotifyRequest("search", { query, limit: 16 });
+		}
+		return await spotifyRequest("search", { query, limit: 16 });
+	}
+
+	async function runSearch(query, filter = "all", sources = null) {
+		const isCurrent = requestGuard(true);
+		// Artistes reste disponible avec n'importe laquelle des trois sources
+		// (dérivations SoundCloud/YouTube) ; Playlists exige Spotify — option
+		// devenue invalide : repli « Tout ».
+		if (sources && ["artists", "playlists"].includes(filter)) {
+			const filterValid = filter === "playlists"
+				? sources.includes("spotify")
+				: sources.some(source => ["spotify", "soundcloud", "youtube"].includes(source));
+			if (!filterValid) filter = "all";
+		}
+		setStatus("Recherche...");
+		// Mode mixte : les titres YouTube/SoundCloud sont collectés en parallèle ;
+		// un échec externe est isolé et rapporté dans le statut compact. Le filtre
+		// Artistes ouvre la dérivation des artistes SoundCloud (aucun fake).
+		const mixedMode = ["all", "tracks", "artists"].includes(filter) && typeof fetchExternalTracks === "function";
+		// Filtre Artistes : chaîne YouTube + SoundCloud (dérivations) — jamais
+		// de requête vidéo ici ; les cases restent respectées.
+		const externalSources = !mixedMode ? null
+			: filter === "artists"
+				? (sources ? sources.filter(source => source !== "spotify") : ["soundcloud", "youtube"])
+				: sources;
+		const externalPromise = mixedMode && (!externalSources || externalSources.some(source => source !== "spotify"))
+			? Promise.resolve(fetchExternalTracks(query, externalSources, filter)).catch(() => null)
+			: null;
+		let data;
+		try {
+			// Spotify décoché : aucune requête lancée, la recherche reste possible
+			// pour les autres sources.
+			if (sources && !sources.includes("spotify")) data = {};
+			else data = await fetchSpotifySearch(query);
+		} catch (err) {
+			// En mixte, l'échec Spotify seul n'empêche pas les autres titres ;
+			// hors mixte, l'erreur remonte au gestionnaire existant.
+			if (!mixedMode) throw err;
+			data = {};
 		}
 		if (!isCurrent()) return;
-		renderSearch(data, filter);
-		setStatus("");
+		const external = externalPromise ? await externalPromise : null;
+		if (!isCurrent()) return; // recherche obsolète : ni rendu ni statut tardif
+		// Dernière vraie recherche mémorisée UNIQUEMENT après succès, avant le
+		// rendu — les cases du sélecteur ne sont jamais relues ici.
+		state.lastSearch = { query, filter, sources };
+		renderSearch(data, filter, external, mixedMode, query);
+		if (!mixedMode) {
+			setStatus("");
+			return;
+		}
+		// Statut compact : pannes réelles seulement — les listes vides sont
+		// affichées dans la liste commune (« Aucun titre trouvé ») ; un
+		// « aucun résultat » isolé ne se rapporte pas quand la liste a des titres.
+		const mixedTitles = els.results.querySelectorAll(".unified-track-list > .video-card, .unified-track-list > .spotify-track-row").length;
+		const providerStatuses = [];
+		const spotifyRequested = !sources || sources.includes("spotify");
+		if (spotifyRequested && !Object.keys(data).length) providerStatuses.push("Spotify indisponible");
+		for (const status of [external?.youtube?.status, external?.soundcloud?.status]) {
+			if (!status || (mixedTitles > 0 && status.startsWith("Aucun résultat"))) continue;
+			providerStatuses.push(status);
+		}
+		setStatus(providerStatuses.join(" · "));
 	}
 
 	async function openPlaylist(idOrUrl) {
@@ -836,11 +1304,43 @@ export function createSpotifyExplorer({
 			const query = els.searchInput.value.trim();
 			if (!query) return;
 			const filter = els.searchFilter?.value || "all";
+			// Le DOM est la seule source de vérité : les cases sont lues au
+			// moment du submit ; sans contrôles (tests, usage légué), le
+			// comportement historique des trois sources s'applique.
+			const controls = els.searchForm?.querySelectorAll?.("[data-provider]");
+			const sources = controls && controls.length
+				? [...controls].filter(input => input.checked).map(input => input.dataset.provider)
+				: null;
+			if (sources && !sources.length) {
+				requestGuard(true); // invalide les résultats du submit précédent en vol
+				setStatus("Sélectionne au moins une source.", true);
+				return;
+			}
 			try {
-				await runSearch(query, filter);
+				await runSearch(query, filter, sources);
 			} catch (err) {
 				setStatus("Spotify est momentanément indisponible. Réessaie dans un instant.", true);
 			}
+		});
+
+		// Playlists exige Spotify ; Artistes reste disponible avec n'importe
+		// laquelle des trois sources (dérivations) — retour à « Tout » quand
+		// l'option courante devient invalide. Le change ne déclenche jamais
+		// de recherche.
+		els.searchForm?.addEventListener("change", (event) => {
+			if (!event.target.matches?.("[data-provider]")) return;
+			const controls = els.searchForm.querySelectorAll("[data-provider]");
+			const spotifyOn = [...controls].some(input => input.dataset.provider === "spotify" && input.checked);
+			const soundcloudOn = [...controls].some(input => input.dataset.provider === "soundcloud" && input.checked);
+			const youtubeOn = [...controls].some(input => input.dataset.provider === "youtube" && input.checked);
+			const current = els.searchFilter?.value;
+			const filterValid = current === "playlists" ? spotifyOn
+				: current === "artists" ? (spotifyOn || soundcloudOn || youtubeOn) : true;
+			for (const option of els.searchFilter?.querySelectorAll?.('option[value="artists"], option[value="playlists"]') || []) {
+				option.disabled = option.value === "playlists" ? !spotifyOn
+					: !(spotifyOn || soundcloudOn || youtubeOn);
+			}
+			if (!filterValid) els.searchFilter.value = "all";
 		});
 
 		els.playlistOpenForm?.addEventListener("submit", async (event) => {
@@ -967,6 +1467,7 @@ export function createSpotifyExplorer({
 			state.requestRevision++;
 			state.connectionRevision++;
 			state.pendingRequests = 0;
+			state.lastSearch = null;
 			state.currentPlaylist = null;
 			state.currentCollectionType = null;
 			state.currentPlaylistTracks = [];
@@ -979,10 +1480,54 @@ export function createSpotifyExplorer({
 			for (const element of [els.results, els.detailPanel, els.targetPlaylist]) {
 				if (element) element.innerHTML = '';
 			}
+			releaseTitleScrolling(els.results);
 			if (els.detailPanel) els.detailPanel.hidden = true;
 			setBusy(false);
 			setStatus('');
 			renderBrowserBridgeStatus();
+		},
+		// Croix d'effacement de la recherche unifiée : la requête en vol est
+		// annulée, résultats/chargement disparaissent, la fiche chaîne se
+		// ferme ; filtres/options/cible d'import et cases conservées.
+		clearSearch() {
+			requestGuard(true);
+			closeChannelProfile?.();
+			hideDetail();
+			state.lastSearch = null;
+			state.currentPlaylist = null;
+			state.currentCollectionType = null;
+			state.currentPlaylistTracks = [];
+			state.currentPlaylistTotal = 0;
+			state.playlistNextOffset = null;
+			state.loadingPlaylistPage = false;
+			if (els.results) {
+				els.results.innerHTML = '';
+				els.results.classList?.remove?.('channel-profile-open');
+			}
+			releaseTitleScrolling(els.results);
+			setBusy(false);
+			setStatus('');
+		},
+		hasVisibleDetail() {
+			return Boolean(els.detailPanel && !els.detailPanel.hidden);
+		},
+		closeDetail() {
+			hideDetail();
+		},
+		// Retour à la dernière vraie recherche (swipe) : seulement quand un
+		// héros Spotify est réellement affiché (fiche playlist/album/artiste
+		// ouverte — les autres rendus laissent la zone vide) ; les cases du
+		// sélecteur ne bougent pas (sources passées en argument) ; un échec
+		// de restauration est signalé.
+		restoreLastSearch() {
+			const last = state.lastSearch;
+			if (!last) return false;
+			const hero = els.results?.querySelector('.spotify-hero:not(.youtube-channel-hero)');
+			if (!hero) return false;
+			runSearch(last.query, last.filter, last.sources).catch(() => {
+				setStatus('Recherche momentanément indisponible. Réessaie dans un instant.', true);
+			});
+			return true;
 		},
 		async openTrackArtist(artist) {
 			this.init();
