@@ -3473,8 +3473,6 @@ li:hover {
   padding: 4px;
 }
 .search-clear:hover, .search-clear:focus-visible { color: var(--text-main); }
-/* Champ bibliothèque : label + champ empilés (la croix est hors du label). */
-.library-search-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 
 /* Fiche chaîne ouverte dans la vue DÉDIÉE seulement : le gros header de
    recherche s'efface quand la fiche est réellement présente (enfant

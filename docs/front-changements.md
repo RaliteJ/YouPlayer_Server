@@ -233,6 +233,12 @@ Branche `dufourtheo/main`. Références utilisateur : `index_test.html` / `style
 - **Swipe** : écran de connexion et **modales** protégés ; bande de bord réservée au **toucher** seulement (`pointerType === 'touch'`) ; Spotify inline : détail visible refermé d'abord, puis **fiche (playlist/album/artiste) ouverte après une recherche → retour à cette recherche** (`lastSearch` mémorisé, cases du sélecteur jamais relues ; contexte remis à zéro à l'effacement/logout/recherche).
 - **Cache** : CSS versionné `?v=20261218-back-clear-review`.
 
+## 2026-12-18 — Bibliothèque : fin du vide de ~170px au-dessus du champ
+
+- **Cause** : `.library-search-field` était défini **deux fois** (grille correcte + redéfinition flex column) — le label enfant recevait `flex: 1 1 180px` et s'étirait (~170px de vide entre label et champ).
+- **Correctif** : la redéfinition flex column est **supprimée** (la grille `gap: 6px` de l. 2999 reste seule) ; bureau et autres règles inchangés.
+- **Cache** : CSS versionné `?v=20261218-library-gap-fix`.
+
 ## À vérifier au navigateur (coordinateur)
 
 - Mobile 768px : nav en bas sans scroll horizontal, cibles 44px, contenu non masqué ; focus clavier/tactile.
