@@ -717,6 +717,61 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
         this.nextTrackPrefetchPromise = null;
     },
 
+    // Réordonnancement de la file « À suivre » (issue #48) : même pattern
+    // d'édition de file que enqueueNextSong (verrou assigné synchro + finally) ;
+    // transitions synchronisées puis vérifiées ; préchargement invalidé AVANT
+    // le POST (l'ancien premier ne peut plus jouer pendant l'édition) ;
+    // gardes compte/génération/courant avant et après l'attente ; conflit →
+    // resynchronisation ; reprefetch du NOUVEAU premier sauf flux spécial
+    // en attente ; jamais de lecture lancée.
+    reorderQueueTracks({ from, to, snapshot }) {
+        if (this.nextSongLoading || this.streamSeekPending) return Promise.resolve();
+        // Captures AVANT l'attente et l'assignation de la tâche (normalisées).
+        const ownerId = this.currentUser?.id ?? null;
+        const generation = this.accountPlaybackGeneration || 0;
+        const currentId = this.lastPlaybackState?.currentId ?? null;
+        const previous = this.queueEditPromise || Promise.resolve();
+        const task = previous.catch(() => {}).then(async () => {
+            // Garde re-vérifiée dans la tâche : l'état a pu changer.
+            if (this.nextSongLoading || this.streamSeekPending) return;
+            await this.syncPrefetchedTransitions();
+            if (this.pendingPrefetchedTransitions.length > 0) return;
+            // Avant le POST : compte/génération/courant inchangés.
+            if ((this.currentUser?.id ?? null) !== ownerId
+                || (this.accountPlaybackGeneration || 0) !== generation
+                || (this.lastPlaybackState?.currentId ?? null) !== currentId) return;
+            this.clearNextTrackPrefetch();
+            const data = await this.apiFetch('/queue/reorder', 'POST', { from, to, snapshot, currentId });
+            // Après l'attente : jamais d'adoption ni de refresh d'un autre compte.
+            if ((this.currentUser?.id ?? null) !== ownerId
+                || (this.accountPlaybackGeneration || 0) !== generation) return;
+            if ((this.lastPlaybackState?.currentId ?? null) !== currentId) {
+                await this.refreshPlaybackState();
+                return;
+            }
+            if (!data || !Array.isArray(data.queue)) {
+                // File changée (409) : resynchroniser l'état affiché.
+                await this.refreshPlaybackState();
+                return;
+            }
+            this.updatePlaybackUi(data);
+            this.clearNextTrackPrefetch();
+            if (!data.first_track_special_pending) {
+                void this.prefetchUpcomingTrack(data.queue || []);
+            }
+        }).finally(() => {
+            if (this.queueEditPromise === task) this.queueEditPromise = null;
+        });
+        this.queueEditPromise = task;
+        return task.catch(() => {
+            // Le catch ne touche jamais un autre compte.
+            if ((this.currentUser?.id ?? null) !== ownerId
+                || (this.accountPlaybackGeneration || 0) !== generation) return;
+            this.showNotice('Réordonnancement impossible. Réessaie dans un instant.', true);
+            return this.refreshPlaybackState();
+        });
+    },
+
     async prefetchUpcomingTrack(queue = []) {
         const nextTrack = Array.isArray(queue) ? queue[0] : null;
         const nextTrackId = nextTrack?.__sessionIndex;

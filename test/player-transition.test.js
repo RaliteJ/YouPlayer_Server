@@ -21,7 +21,7 @@ function playerHarness() {
 	const requests = [];
 	const noticeTimers = [];
 	const context = vm.createContext({ artistView, artistLinksMarkup, lyricsView,
-        bindQueueSwipe, publicErrorMessage, LIKED_PLAYLIST, trackLikeKey, formatTrackTitleValue, getTrackArtworkValue, playlistEntriesValue,
+        bindQueueSwipe, bindQueueReorder: () => () => {}, publicErrorMessage, LIKED_PLAYLIST, trackLikeKey, formatTrackTitleValue, getTrackArtworkValue, playlistEntriesValue,
 		URLSearchParams,
 		// MediaSession absent mais l'objet doit exister ('mediaSession' in navigator).
 		navigator: { mediaSession: {} },
@@ -162,6 +162,110 @@ test('stream seek keeps the previewed position until the change event commits it
 	assert.equal(posted.length, 1);
 	assert.equal(posted[0].endpoint, '/audio/stream-1/seek');
 	assert.equal(posted[0].body.position, 120);
+});
+
+test('reorderQueueTracks posts the reorder without playing and resyncs on conflict', async () => {
+	const { app } = playerHarness();
+	const posted = [], updates = [], prefetched = [], refreshes = [], notices = [];
+	app.currentSpecialStream = null;
+	app.nextSongLoading = false;
+	app.streamSeekPending = null;
+	app.showNotice = message => notices.push(message);
+	app.syncPrefetchedTransitions = async () => {};
+	app.apiFetch = async (endpoint, method, body) => {
+		if (endpoint === '/queue/reorder') {
+			// Conflit au second appel (file changée côté serveur).
+			posted.push(body);
+			return posted.length === 1
+				? { currentId: 0, current: { title: 'Nouveau premier' }, queue: [{ title: 'Nouveau premier', __sessionIndex: 3 }] }
+				: null;
+		}
+		if (endpoint === '/playback_state') { refreshes.push(endpoint); return { currentId: 0, current: { title: 'Resync' }, queue: [] }; }
+		throw new Error('unexpected request');
+	};
+	// Le vrai updatePlaybackUi mémorise l'état : le stub le stocke aussi.
+	app.updatePlaybackUi = state => { updates.push(state); app.lastPlaybackState = state; };
+	app.prefetchUpcomingTrack = queue => prefetched.push(queue);
+	// Le courant existe AVANT le premier POST (état de lecture réel).
+	app.lastPlaybackState = { currentId: 0 };
+	await app.reorderQueueTracks({ from: 2, to: 0, snapshot: [1, 2, 3, 4] });
+	// Comparaison JSON normalisée : les objets traversent un contexte vm.
+	assert.deepEqual(JSON.parse(JSON.stringify(posted)), [
+		{ from: 2, to: 0, snapshot: [1, 2, 3, 4], currentId: 0 }
+	]);
+	assert.equal(updates.length, 1, 'the reordered state is adopted');
+	assert.deepEqual(prefetched, [[{ title: 'Nouveau premier', __sessionIndex: 3 }]], 'the new first track is prefetched');
+	assert.equal(notices.length, 0, 'no playback started');
+	// Conflit (réponse null au second POST) : resynchronisation réelle —
+	// l'état resynchronisé est adopté (2 updates, titre Resync).
+	await app.reorderQueueTracks({ from: 0, to: 1, snapshot: [3, 1] });
+	assert.equal(posted.length, 2);
+	assert.equal(updates.length, 2, 'the resynced state is adopted too');
+	assert.equal(app.lastPlaybackState.current.title, 'Resync');
+	assert.equal(refreshes.length, 1);
+	// Courant null accepté (file sans lecture en cours).
+	app.lastPlaybackState = {};
+	await app.reorderQueueTracks({ from: 0, to: 1, snapshot: [3, 1] });
+	assert.deepEqual(JSON.parse(JSON.stringify(posted[2])), { from: 0, to: 1, snapshot: [3, 1], currentId: null });
+});
+
+test('the queue drag gesture computes the destination by geometry without moving the DOM', async () => {
+	const { bindQueueReorder: realBind } = await import('../src/track-gestures.js');
+	const drops = [];
+	const rows = [10, 11, 12].map((id, index) => {
+		const element = {
+			dataset: { trackId: String(id) },
+			isConnected: true,
+			tabIndex: -1,
+			classes: new Set(),
+			classList: {
+				add: name => element.classes.add(name),
+				remove: name => element.classes.delete(name),
+				toggle: (name, on) => on ? element.classes.add(name) : element.classes.delete(name)
+			},
+			style: {
+				properties: new Map(),
+				setProperty(name, value) { element.style.properties.set(name, value); },
+				removeProperty(name) { element.style.properties.delete(name); }
+			},
+			addEventListener: (type, handler) => { (element.listeners[type] ||= []).push(handler); },
+			listeners: {},
+			dispatch(type, event) { for (const listener of this.listeners[type] || []) listener(event); },
+			setPointerCapture() { element.captured = true; },
+			hasPointerCapture: () => Boolean(element.captured),
+			rect: { top: index * 60, height: 50 },
+			getBoundingClientRect: () => ({ top: element.rect.top, height: element.rect.height })
+		};
+		return element;
+	});
+	const parent = { querySelectorAll: () => rows };
+	rows.forEach(row => { row.parentElement = parent; });
+	const cancel = realBind(rows[0], {
+		snapshotOf: () => [10, 11, 12],
+		onDrop: drop => drops.push(drop)
+	});
+	const pointerEvent = overrides => ({
+		pointerType: 'mouse', isPrimary: true, button: 0, pointerId: 1,
+		clientX: 100, clientY: 0, target: { closest: () => null }, ...overrides
+	});
+	// Appui long : pointerdown à y=30 (rangée 1), sans mouvement.
+	rows[0].dispatch('pointerdown', pointerEvent({ clientY: 30 }));
+	// Un court déplacement AVANT le hold : pas de POST (annulation).
+	rows[0].dispatch('pointermove', pointerEvent({ clientY: 75 }));
+	assert.equal(drops.length, 0, 'an early move cancels the hold without posting');
+	// Appui long réel : down puis immobilité jusqu'au hold.
+	rows[0].dispatch('pointerdown', pointerEvent({ clientY: 30 }));
+	await new Promise(resolve => setTimeout(resolve, 420));
+	assert.equal(rows[0].classes.has('queue-reorder-dragging'), true, 'the long press lifts the row');
+	// Drag vers y=130 : la destination géométrique = 2ᵉ rangée (un seul
+	// milieu au-dessus du pointeur) — 1ère → 2ᵉ position.
+	rows[0].dispatch('pointermove', pointerEvent({ clientY: 130 }));
+	rows[0].dispatch('pointerup', pointerEvent({ clientY: 130 }));
+	assert.deepEqual(drops, [{ from: 0, to: 1, snapshot: [10, 11, 12] }],
+		'the snapshot is intact and the destination is geometry-based');
+	// La rangée n'a JAMAIS bougé dans le DOM (ordre inchangé).
+	assert.deepEqual(rows.map(row => row.dataset.trackId), ['10', '11', '12']);
+	cancel();
 });
 
 test('replacing a pending source with a private stream does not retry the old source or report a failure', async () => {

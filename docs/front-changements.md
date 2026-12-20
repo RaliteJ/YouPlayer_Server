@@ -239,6 +239,13 @@ Branche `dufourtheo/main`. Références utilisateur : `index_test.html` / `style
 - **Correctif** : la redéfinition flex column est **supprimée** (la grille `gap: 6px` de l. 2999 reste seule) ; bureau et autres règles inchangés.
 - **Cache** : CSS versionné `?v=20261218-library-gap-fix`.
 
+## 2026-12-20 — File « À suivre » : réordonnancement par appui long (#48)
+
+- **Ordre explicite** : `POST /queue/reorder` (auth, proxy nginx) — positions 0-based de la file **affichée** (20 premiers), snapshot des ids affichés + currentId, cohérence stricte (409 si la file a changé, courant jamais déplacé) ; un vrai déplacement **efface le range « Lire ensuite »** (les prochains ajouts repassent en tête) ; la file non affichée, positions et doublons conservés (mapping par positions dans le list_order inversé, pas par id) ; ordre restauré si la sauvegarde échoue ; réponse = playback state.
+- **Client** : verrou `queueEditPromise` + transitions synchronisées, préchargement invalidé **avant** le POST (l'ancien premier ne peut plus jouer pendant l'édition), garde compte/génération, conflit → resynchronisation, reprefetch du **nouveau** premier, jamais de lecture.
+- **Geste partagé** (bureau + tiroir) : appui long ~350 ms sans mouvement (souris et touch séparés ; touch move non passif, `preventDefault` **après** activation seulement — le scroll natif reste possible avant), annulation multi-touch/cancel/détachement, clics artiste/liens supprimés après drag, accès clavier Alt+↑/↓, feedback visuel de drag.
+- **Tests** : serveur 3→1 + ancien `prefetched_next` rejeté + next réel prend le nouveau premier + courant stable + cohérence 409/400 ; client POST/invalide/resync.
+
 ## À vérifier au navigateur (coordinateur)
 
 - Mobile 768px : nav en bas sans scroll horizontal, cibles 44px, contenu non masqué ; focus clavier/tactile.

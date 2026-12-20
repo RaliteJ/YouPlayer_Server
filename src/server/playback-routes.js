@@ -23,6 +23,7 @@ import {
 	popPlaybackQueueTrack,
 	preserveListenNextOrder,
 	rememberCurrentTrack,
+	reorderQueueOrder,
 	takePreviousTrack,
 	preloadUpcomingSongs as preloadQueueSongs,
 	removeSongFromSessionQueue as removeTrackFromSessionQueue,
@@ -915,6 +916,64 @@ export function registerPlaybackRoutes(app, {
 			});
 		} catch (err) {
 			sendJsonError(res, err, "Transition de lecture impossible", 400);
+		}
+	});
+
+	// Réordonnancement manuel de la file (issue #48) : positions 0-based de
+	// la file AFFICHÉE (20 premiers), snapshot des ids affichés + currentId
+	// pour la cohérence (409 si la file a changé) ; le courant n'est jamais
+	// déplacé ; un vrai déplacement efface le range « Lire ensuite » (ordre
+	// explicite) ; l'ordre précédent est restauré si la sauvegarde échoue.
+	app.post('/queue/reorder', requireAuth, async (req, res) => {
+		try {
+			const { from, to, currentId } = req.body || {};
+			const snapshot = Array.isArray(req.body?.snapshot) ? req.body.snapshot : null;
+			// Validation 400 AVANT toute comparaison de fraîcheur : bornes,
+			// snapshot et déplacement non nul ; currentId null accepté (file
+			// sans courant).
+			if (!Number.isInteger(from) || from < 0 || !Number.isInteger(to) || to < 0
+				|| from === to
+				|| (currentId !== null && (!Number.isInteger(currentId) || currentId < 0))
+				|| !snapshot || snapshot.length === 0 || snapshot.length > 20
+				|| !snapshot.every(id => Number.isInteger(id) && id >= 0)
+				|| from >= snapshot.length || to >= snapshot.length) {
+				throw new RequestValidationError('Réordonnancement invalide');
+			}
+			if (Array.isArray(req.session.playlists) && req.session.playlists.length > 0) {
+				await refreshSessionTracks(req);
+			}
+			if (!Array.isArray(req.session.items) || !Array.isArray(req.session.list_order)) {
+				throw new RequestValidationError('Aucune playlist sélectionnée.');
+			}
+			const state = playbackState(req);
+			// Cohérence affichée : la file affichée du serveur doit correspondre
+			// EXACTEMENT au snapshot (20 par défaut, pas de troncature à la
+			// longueur demandée) — mapping par positions valides du list_order
+			// (jamais une recherche par id, les doublons existent) ; le courant
+			// ne bouge jamais.
+			const displayed = getUpcomingQueue(req).map(track => track.__sessionIndex);
+			if (state.currentId !== currentId
+				|| displayed.length !== snapshot.length
+				|| displayed.some((id, index) => id !== snapshot[index])) {
+				return res.status(409).json({ error: 'La file de lecture a changé', ...state });
+			}
+			const order = reorderQueueOrder(req.session.list_order, from, to,
+				id => Number.isInteger(id) && req.session.items[id], snapshot.length);
+			if (!order) throw new RequestValidationError('Réordonnancement invalide');
+			const previousOrder = req.session.list_order;
+			const previousRange = req.session.listen_next_range;
+			req.session.list_order = order;
+			req.session.listen_next_range = null;
+			req.session.save(error => {
+				if (error) {
+					req.session.list_order = previousOrder;
+					req.session.listen_next_range = previousRange;
+					return res.status(503).json({ error: 'Réordonnancement non sauvegardé' });
+				}
+				res.json({ first_track_special_pending: hasPendingSpecialTrack(req), ...playbackState(req) });
+			});
+		} catch (err) {
+			sendJsonError(res, err, 'Réordonnancement impossible', 400);
 		}
 	});
 

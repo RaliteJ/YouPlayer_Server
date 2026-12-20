@@ -1,4 +1,5 @@
 import { artistLinksMarkup } from './artist-view.js';
+import { bindQueueReorder } from './track-gestures.js';
 
 export const playerView = {
     setCurrentHighlight(currentId) {
@@ -70,6 +71,19 @@ export const playerView = {
 
         containers.forEach((container) => {
             container.innerHTML = markup;
+            // Réordonnancement par appui long (issue #48) : les deux listes
+            // (bureau et tiroir) partagent le même geste ; le snapshot des
+            // ids affichés est capturé au moment du geste.
+            const snapshotOf = () => [...container.querySelectorAll('.queue-track[data-track-id]')]
+                .slice(0, 20).map(row => Number(row.dataset.trackId));
+            container.querySelectorAll('.queue-track').forEach((row) => {
+                bindQueueReorder(row, {
+                    snapshotOf,
+                    onDrop: ({ from, to, snapshot }) => {
+                        void this.reorderQueueTracks({ from, to, snapshot });
+                    }
+                });
+            });
         });
     },
 

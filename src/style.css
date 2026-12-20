@@ -3440,6 +3440,23 @@ li:hover {
 .results-grid.channel-profile-open:has(> .youtube-channel-hero) > *:not(.youtube-channel-hero) { display: none; }
 .youtube-channel-hero .youtube-channel-tracks { grid-column: 1 / -1; margin-top: 6px; }
 
+/* Réordonnancement « À suivre » (appui long) : rangée soulevée pendant le
+   drag (déplacement vertical via la variable), feedback de drop. */
+.queue-track.queue-reorder-dragging {
+  position: relative;
+  z-index: 30;
+  --reorder-offset: 0px;
+  transform: translateY(var(--reorder-offset));
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  background: var(--bg-active);
+  touch-action: none;
+}
+/* Indicateur de destination pendant le drag (calcul géométrique). */
+.queue-track.queue-reorder-target {
+  box-shadow: inset 0 2px 0 0 var(--accent);
+}
+.queue-reorder-dragging .queue-cover { visibility: visible; }
+
 /* Croix d'effacement des recherches : bouton discret dans le champ (type
    button, jamais soumis), masqué quand le champ est vide. */
 .search-field-wrap { position: relative; display: flex; flex: 1 1 auto; min-width: 0; }
