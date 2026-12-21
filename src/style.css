@@ -3449,11 +3449,61 @@ li:hover {
   transform: translateY(var(--reorder-offset));
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
   background: var(--bg-active);
+}
+/* Poignée de drag TACTILE = la POCHETTE (ou son placeholder) : visible dans
+   chaque rangée, sans points décoratifs ; touch-action:none est fixé AVANT
+   le contact (MDN/Chrome : un changement après le début du contact est sans
+   effet, preventDefault seul non garanti) — les touchmove restent donc
+   toujours cancelables ; le reste de la rangée garde le scroll natif
+   vertical. Zone accessible 44×44 (cover 42 desktop, 44 mobile). */
+.queue-reorder-handle {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-left: -6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: grab;
   touch-action: none;
+}
+.queue-reorder-handle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.queue-track.queue-reorder-dragging .queue-reorder-handle { cursor: grabbing; }
+/* « En cours » : la pochette (48px, riche seulement) sert au même geste
+   pour l'ORDRE DE LECTURE — la liste ne se réordonne jamais visuellement. */
+.playlist-item .queue-reorder-cover { width: 48px; height: 48px; margin-left: 0; }
+/* Hors des 20 prochains : la photo reste une photo (scroll natif pan-y,
+   pas de curseur drag, non focalisable, annoncée hors file). */
+.playlist-item .queue-reorder-cover:not(.queue-reorder-eligible) {
+  touch-action: pan-y;
+  cursor: default;
+}
+/* Visuels de drag sur les rangées « En cours » (transitoires, gestes
+   seulement — jamais le surlignage persistant). */
+.playlist-item.queue-reorder-target {
+  box-shadow: inset 0 2px 0 0 var(--accent);
+}
+.playlist-item.queue-reorder-dragging {
+  position: relative;
+  z-index: 30;
+  --reorder-offset: 0px;
+  transform: translateY(var(--reorder-offset));
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  background: var(--bg-active);
 }
 /* Indicateur de destination pendant le drag (calcul géométrique). */
 .queue-track.queue-reorder-target {
   box-shadow: inset 0 2px 0 0 var(--accent);
+}
+/* L'appui long reste un geste : pas de sélection de texte ni de callout iOS
+   sur les rangées de file (les liens/boutons restent fonctionnels). */
+.queue-track {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 .queue-reorder-dragging .queue-cover { visibility: visible; }
 

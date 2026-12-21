@@ -699,8 +699,24 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
             await this.syncPrefetchedTransitions();
             if (this.pendingPrefetchedTransitions.length > 0) return this.lastPlaybackState;
         }
+        // Époque de confirmation des réordres : capturée AVANT l'attente du
+        // GET. Un POST /queue/reorder réussi pendant l'attente invalide la
+        // réponse (partie d'avant le POST) — ignorée SANS updatePlaybackUi ni
+        // prefetch pour ne pas écraser l'ordre confirmé ; les états injectés
+        // explicitement (paramètre) ne passent jamais par cette garde, et la
+        // garde compte/génération préserve les refresh d'un changement de
+        // compte (aucun refresh supprimé pour un autre compte).
+        const reorderEpoch = this.queueReorderEpoch || 0;
+        const ownerId = this.currentUser?.id ?? null;
+        const generation = this.accountPlaybackGeneration || 0;
         const data = state || await this.apiFetch('/playback_state');
         if (!data || typeof data !== 'object') return null;
+        if (!state && (this.queueReorderEpoch || 0) !== reorderEpoch
+            && (this.currentUser?.id ?? null) === ownerId
+            && (this.accountPlaybackGeneration || 0) === generation) {
+            console.warn('[queue-reorder] ignore-stale-refresh');
+            return this.lastPlaybackState;
+        }
         this.updatePlaybackUi(data);
         if (data.first_track_special_pending === true) {
             this.clearNextTrackPrefetch();
@@ -717,57 +733,338 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
         this.nextTrackPrefetchPromise = null;
     },
 
-    // Réordonnancement de la file « À suivre » (issue #48) : même pattern
-    // d'édition de file que enqueueNextSong (verrou assigné synchro + finally) ;
-    // transitions synchronisées puis vérifiées ; préchargement invalidé AVANT
-    // le POST (l'ancien premier ne peut plus jouer pendant l'édition) ;
-    // gardes compte/génération/courant avant et après l'attente ; conflit →
-    // resynchronisation ; reprefetch du NOUVEAU premier sauf flux spécial
-    // en attente ; jamais de lecture lancée.
+    // --- File optimiste (UX 1/2/4) : la base est la file serveur confirmée
+    // (lastPlaybackState.queue) ; les mouvements en attente sont identifiés
+    // par __sessionIndex UNIQUE + ancre (l'élément visé, déplacé vers le bas)
+    // et re-joués sur la base à chaque rendu — jamais updatePlaybackUi sur un
+    // état spéculatif (préchargement/lecture intacts). pendingQueueBaseIds
+    // mémorise la base confirmée sur laquelle l'optimisme est fondé : si la
+    // file confirmée change extérieurement, l'optimisme est annulé (jamais
+    // de POST aveugle sur une base inconnue).
+    optimisticQueueModel() {
+        const base = Array.isArray(this.lastPlaybackState?.queue) ? this.lastPlaybackState.queue : [];
+        const model = base.slice();
+        for (const move of this.pendingQueueMoves || []) {
+            const from = model.findIndex(track => track?.__sessionIndex === move.trackId);
+            if (from < 0) continue; // introuvable : sera purgé au POST (statut)
+            const [moved] = model.splice(from, 1);
+            let to = model.length - 1;
+            if (move.anchorId != null) {
+                const anchorIndex = model.findIndex(track => track?.__sessionIndex === move.anchorId);
+                if (anchorIndex >= 0) to = anchorIndex;
+            }
+            model.splice(Math.max(0, to), 0, moved);
+        }
+        return model;
+    },
+
+    // Rendu optimiste des DEUX vues (bureau + tiroir) sans toucher l'état
+    // de lecture ni le préchargement.
+    renderOptimisticQueue() {
+        this.renderUpcomingQueue(this.optimisticQueueModel());
+        // Éligibilité des poignées « En cours » maintenue avant tout contact.
+        this.refreshPlaylistHandleEligibility?.();
+        // L'ordre de lecture devient VISIBLE dans « En cours » (projection
+        // par slots, différée si un drag y est actif).
+        this.refreshPlaylistQueueProjection?.();
+    },
+
+    // Drag « En cours » (#playlist-list) : la photo sert au MÊME geste mais
+    // ne réordonne JAMAIS la playlist persistée — mapping vers la file de
+    // LECTURE via le MODÈLE OPTIMISTE (les mouvements en attente inclus —
+    // un drop En cours après un drop file rapide n'est jamais périmé) : la
+    // source et l'ancre doivent y être présentes et uniques (le courant/
+    // l'historique n'y sont jamais) ; sinon statut visible, jamais de POST.
+    // from/to sont des positions de l'ordre playlist rendu (snapshot des
+    // candidats) → positions dans l'espace du modèle (recomputés ensuite en
+    // espace confirmé par identités, comme la file).
+    mapPlaylistDropToQueue({ from, to, snapshot }) {
+        const ids = Array.isArray(snapshot) ? snapshot : [];
+        const sourceId = ids[from];
+        const anchorId = ids.filter((_, index) => index !== from)[to] ?? null;
+        const queueIds = this.optimisticQueueModel()
+            .map(track => track?.__sessionIndex).filter(id => id != null);
+        const occurrences = id => queueIds.filter(item => item === id).length;
+        if (sourceId == null || occurrences(sourceId) !== 1
+            || (anchorId != null && occurrences(anchorId) !== 1)) {
+            this.setQueueReorderStatus("Ce titre n'est pas dans les prochains morceaux.");
+            return null;
+        }
+        const fromQ = queueIds.indexOf(sourceId);
+        const toQ = anchorId == null
+            ? queueIds.length - 1
+            : queueIds.filter(id => id !== sourceId).indexOf(anchorId);
+        if (fromQ === toQ) {
+            // Déjà à cette place dans l'ordre de lecture : pas de POST.
+            this.setQueueReorderStatus('Déplacement insuffisant : aucun changement.');
+            return null;
+        }
+        return { from: fromQ, to: toQ, snapshot: queueIds };
+    },
+
+    // Appelé par updatePlaybackUi après l'adoption d'un état serveur.
+    renderQueueWithPendingMoves() {
+        if (!Array.isArray(this.pendingQueueMoves) || this.pendingQueueMoves.length === 0) return;
+        const currentOwner = this.currentUser?.id ?? null;
+        const currentGeneration = this.accountPlaybackGeneration || 0;
+        // Purge sélective : les mouvements d'un autre compte/époque partent
+        // silencieusement ; ceux du compte courant sont jugés sur la base.
+        this.pendingQueueMoves = this.pendingQueueMoves.filter(
+            move => move.ownerId === currentOwner && move.generation === currentGeneration);
+        if (this.pendingQueueMoves.length === 0) return;
+        // La file confirmée a changé extérieurement (autre appareil, refresh)
+        // : l'optimisme n'est plus fondé sur la base → annulé, le rendu
+        // serveur (state.queue) fait foi — aucun POST aveugle au prochain
+        // tour ; statut visible pour le même compte, sans refresh ajouté.
+        const confirmedIds = (this.lastPlaybackState?.queue || []).map(track => track?.__sessionIndex ?? null);
+        if (JSON.stringify(confirmedIds) !== JSON.stringify(this.pendingQueueBaseIds ?? null)) {
+            console.warn('[queue-reorder] cancel', { reason: 'confirmed-changed-externally' });
+            this.pendingQueueMoves = [];
+            this.pendingQueueBaseIds = null;
+            this.setQueueReorderStatus('Réordonnancement annulé : la file a changé. Réessaie.');
+            return;
+        }
+        this.renderOptimisticQueue();
+    },
+
+    // Statut honnête de fin d'opération : si l'ordre confirmé final revient
+    // à la baseline du premier mouvement (mouvements qui s'annulent), ne
+    // PAS annoncer « File mise à jour. » ; la baseline n'est comparable que
+    // si elle existe (posée au premier push) et plus rien n'est en attente.
+    queueNetZeroStatus(finalIds) {
+        const baseline = Array.isArray(this.queueOperationBaselineIds)
+            ? this.queueOperationBaselineIds : null;
+        this.queueOperationBaselineIds = null;
+        const netZero = baseline != null
+            && JSON.stringify(finalIds ?? []) === JSON.stringify(baseline);
+        return netZero ? "Aucun changement dans l'ordre de lecture." : 'File mise à jour.';
+    },
+
+    // Réordonnancement de la file « À suivre » (issue #48) : drop → rendu
+    // optimiste immédiat des deux vues, mouvement mis en attente ; les POST
+    // partent en FIFO et sont RECALCULÉS à chaque fois dans l'ordre confirmé
+    // (from/to par __sessionIndex unique + snapshot frais complet — jamais
+    // le snapshot du geste, périmé dès le second geste rapproché). 409/erreur
+    // → rollback visuel + resync, JAMAIS de retry aveugle ; identifiants
+    // introuvables/ambigus, lecture changée ou base confirmée changée →
+    // annulation visible. Gardes compte/génération/courant avant et après
+    // chaque attente ; statut succès seulement quand TOUT est confirmé ;
+    // jamais de lecture lancée.
     reorderQueueTracks({ from, to, snapshot }) {
-        if (this.nextSongLoading || this.streamSeekPending) return Promise.resolve();
+        if (this.nextSongLoading || this.streamSeekPending) {
+            const reason = this.nextSongLoading ? 'nextSongLoading' : 'streamSeekPending';
+            console.warn('[queue-reorder] skip', { reason });
+            this.setQueueReorderStatus('Impossible de réordonner : un changement de morceau est en cours.');
+            return Promise.resolve();
+        }
         // Captures AVANT l'attente et l'assignation de la tâche (normalisées).
         const ownerId = this.currentUser?.id ?? null;
         const generation = this.accountPlaybackGeneration || 0;
         const currentId = this.lastPlaybackState?.currentId ?? null;
-        const previous = this.queueEditPromise || Promise.resolve();
-        const task = previous.catch(() => {}).then(async () => {
-            // Garde re-vérifiée dans la tâche : l'état a pu changer.
-            if (this.nextSongLoading || this.streamSeekPending) return;
-            await this.syncPrefetchedTransitions();
-            if (this.pendingPrefetchedTransitions.length > 0) return;
-            // Avant le POST : compte/génération/courant inchangés.
-            if ((this.currentUser?.id ?? null) !== ownerId
-                || (this.accountPlaybackGeneration || 0) !== generation
-                || (this.lastPlaybackState?.currentId ?? null) !== currentId) return;
-            this.clearNextTrackPrefetch();
-            const data = await this.apiFetch('/queue/reorder', 'POST', { from, to, snapshot, currentId });
-            // Après l'attente : jamais d'adoption ni de refresh d'un autre compte.
+        // Mouvements déjà CONFIRMÉS par cette opération : le statut d'un
+        // 409 sur un suivant doit refléter le succès partiel réel.
+        let confirmedMoves = 0;
+        // Identité du mouvement depuis l'ordre AFFICHÉ : le snapshot du geste
+        // doit correspondre EXACTEMENT au modèle optimiste (longueur ET ordre)
+        // — un DOM périmé (refresh pendant drag) rend les positions ambiguës
+        // → annulation visible sans POST.
+        const model = this.optimisticQueueModel();
+        const modelIds = model.map(track => track?.__sessionIndex ?? null);
+        if (!Number.isInteger(from) || !Number.isInteger(to)
+            || !Array.isArray(snapshot) || snapshot.length !== modelIds.length
+            || !modelIds.every((id, index) => id === snapshot[index])
+            || from < 0 || to < 0 || from >= model.length || to > model.length - 1
+            || snapshot[from] == null || from === to) {
+            // Geste incohérent avec le modèle (file changée extérieurement) :
+            // annulation visible, resync — jamais de POST au hasard.
+            console.warn('[queue-reorder] skip', { reason: 'stale-model' });
+            this.setQueueReorderStatus('Réordonnancement annulé : la file a changé. Réessaie.');
+            return this.refreshPlaybackState();
+        }
+        const sourceId = snapshot[from];
+        const anchorId = snapshot.filter((_, index) => index !== from)[to] ?? null;
+        this.pendingQueueMoves ||= [];
+        // Première opération en vol : la base confirmée est mémorisée (les
+        // suivants s'y ajoutent, la base ne change que par confirmation) ;
+        // la BASELINE (ordre avant tout mouvement de l'opération) sert au
+        // statut honnête net-zéro.
+        if (this.pendingQueueMoves.length === 0) {
+            this.pendingQueueBaseIds = (this.lastPlaybackState?.queue || [])
+                .map(track => track?.__sessionIndex ?? null);
+            this.queueOperationBaselineIds = [...this.pendingQueueBaseIds];
+        }
+        this.pendingQueueMoves.push({ trackId: sourceId, anchorId, ownerId, generation });
+        // Point UX 1 : rendu immédiat des deux vues (état spéculatif rendu
+        // SANS updatePlaybackUi — lecture/préchargement intacts).
+        this.renderOptimisticQueue();
+        // Abandon de CETTE opération : purge de ses mouvements seulement
+        // (jamais ceux d'un autre compte), rollback visuel sur la file
+        // confirmée, statut — l'UI spéculative ne reste jamais bloquée.
+        const abandonOwnMoves = message => {
+            this.pendingQueueMoves = (this.pendingQueueMoves || [])
+                .filter(move => !(move.ownerId === ownerId && move.generation === generation));
+            this.pendingQueueBaseIds = this.pendingQueueMoves.length > 0 ? this.pendingQueueBaseIds : null;
+            // L'opération est finie : la baseline net-zéro n'a plus de sens.
+            this.queueOperationBaselineIds = null;
             if ((this.currentUser?.id ?? null) !== ownerId
                 || (this.accountPlaybackGeneration || 0) !== generation) return;
-            if ((this.lastPlaybackState?.currentId ?? null) !== currentId) {
-                await this.refreshPlaybackState();
-                return;
-            }
-            if (!data || !Array.isArray(data.queue)) {
-                // File changée (409) : resynchroniser l'état affiché.
-                await this.refreshPlaybackState();
-                return;
-            }
-            this.updatePlaybackUi(data);
-            this.clearNextTrackPrefetch();
-            if (!data.first_track_special_pending) {
-                void this.prefetchUpcomingTrack(data.queue || []);
+            this.renderUpcomingQueue(Array.isArray(this.lastPlaybackState?.queue) ? this.lastPlaybackState.queue : []);
+            this.setQueueReorderStatus(message);
+        };
+        const previous = this.queueEditPromise || Promise.resolve();
+        const task = previous.catch(() => {}).then(async () => {
+            while (this.pendingQueueMoves.length > 0) {
+                // Garde re-vérifiée à chaque mouvement : l'état a pu changer.
+                if (this.nextSongLoading || this.streamSeekPending) {
+                    const reason = this.nextSongLoading ? 'nextSongLoading' : 'streamSeekPending';
+                    console.warn('[queue-reorder] skip', { reason });
+                    abandonOwnMoves('Réordonnancement annulé : un changement de morceau est en cours.');
+                    return;
+                }
+                await this.syncPrefetchedTransitions();
+                if (this.pendingPrefetchedTransitions.length > 0) {
+                    console.warn('[queue-reorder] skip',
+                        { reason: 'pendingPrefetchedTransitions', count: this.pendingPrefetchedTransitions.length });
+                    abandonOwnMoves('Réordonnancement annulé : une transition de morceau est en cours. Réessaie dans un instant.');
+                    return;
+                }
+                // Compte/génération changés : purge de NOS mouvements
+                // seulement, aucun rendu ni statut pour l'autre compte.
+                if ((this.currentUser?.id ?? null) !== ownerId
+                    || (this.accountPlaybackGeneration || 0) !== generation) {
+                    console.warn('[queue-reorder] skip', { reason: 'account-or-generation-changed' });
+                    this.pendingQueueMoves = (this.pendingQueueMoves || [])
+                        .filter(move => !(move.ownerId === ownerId && move.generation === generation));
+                    return;
+                }
+                if ((this.lastPlaybackState?.currentId ?? null) !== currentId) {
+                    console.warn('[queue-reorder] skip', { reason: 'current-changed' });
+                    abandonOwnMoves('Réordonnancement annulé : la lecture a changé.');
+                    await this.refreshPlaybackState();
+                    return;
+                }
+                // Recalcul dans l'ordre CONFIRMÉ : identifiant unique exigé
+                // (ambiguïté = doublon → annulation visible), snapshot frais
+                // complet — jamais le snapshot périmé du geste.
+                const confirmed = Array.isArray(this.lastPlaybackState?.queue) ? this.lastPlaybackState.queue : [];
+                const move = this.pendingQueueMoves[0];
+                const fromOccurrences = confirmed.filter(track => track?.__sessionIndex === move.trackId).length;
+                const anchorOccurrences = move.anchorId == null ? 0
+                    : confirmed.filter(track => track?.__sessionIndex === move.anchorId).length;
+                if (fromOccurrences !== 1 || (move.anchorId != null && anchorOccurrences !== 1)
+                    || confirmed.length === 0) {
+                    console.warn('[queue-reorder] abort', { reason: 'identity-ambiguous' });
+                    abandonOwnMoves('Réordonnancement annulé : la file a changé. Réessaie.');
+                    await this.refreshPlaybackState();
+                    return;
+                }
+                // La base confirmée doit être celle sur laquelle l'optimisme
+                // a été construit ; sinon annulation (jamais de POST aveugle).
+                const confirmedIds = confirmed.map(track => track?.__sessionIndex ?? null);
+                if (JSON.stringify(confirmedIds) !== JSON.stringify(this.pendingQueueBaseIds ?? null)) {
+                    console.warn('[queue-reorder] abort', { reason: 'confirmed-changed-externally' });
+                    abandonOwnMoves('Réordonnancement annulé : la file a changé. Réessaie.');
+                    await this.refreshPlaybackState();
+                    return;
+                }
+                const postFrom = confirmed.findIndex(track => track?.__sessionIndex === move.trackId);
+                let postTo;
+                if (move.anchorId == null) {
+                    postTo = confirmed.length - 1;
+                } else {
+                    const anchorIndex = confirmed.findIndex(track => track?.__sessionIndex === move.anchorId);
+                    // L'ancre est l'élément visé : après retrait de la source,
+                    // il remonte d'un cran si elle était après lui.
+                    postTo = anchorIndex > postFrom ? anchorIndex - 1 : anchorIndex;
+                }
+                if (postFrom === postTo) {
+                    // Mouvement devenu no-op après rebasage (gestes rapprochés,
+                    // réponse serveur divergente) : consommé SANS POST
+                    // (l'endpoint rejetterait un déplacement nul) ; rendu de
+                    // l'état confirmé + restants, statut final honnête.
+                    console.warn('[queue-reorder] skip', { reason: 'no-op-after-rebase' });
+                    this.pendingQueueMoves.shift();
+                    this.renderOptimisticQueue();
+                    if (this.pendingQueueMoves.length === 0) {
+                        this.pendingQueueBaseIds = null;
+                        this.setQueueReorderStatus(this.queueNetZeroStatus(confirmedIds));
+                    }
+                    continue;
+                }
+                this.clearNextTrackPrefetch();
+                const data = await this.apiFetch('/queue/reorder', 'POST', {
+                    from: postFrom, to: postTo,
+                    snapshot: confirmedIds,
+                    currentId
+                });
+                // Après l'attente : jamais d'adoption ni de refresh d'un autre compte.
+                if ((this.currentUser?.id ?? null) !== ownerId
+                    || (this.accountPlaybackGeneration || 0) !== generation) {
+                    console.warn('[queue-reorder] skip', { reason: 'account-or-generation-changed-after-post' });
+                    this.pendingQueueMoves = (this.pendingQueueMoves || [])
+                        .filter(move => !(move.ownerId === ownerId && move.generation === generation));
+                    this.pendingQueueBaseIds = this.pendingQueueMoves.length > 0 ? this.pendingQueueBaseIds : null;
+                    return;
+                }
+                if (!data || !Array.isArray(data.queue)) {
+                    // File changée (409) ou route indisponible (404) : rollback
+                    // visuel + statut inline d'après lastApiError, resync —
+                    // JAMAIS de retry de mutation en aveugle. Si des mouvements
+                    // de cette opération sont déjà confirmés (persistés), le
+                    // statut reflète le succès partiel au lieu d'un échec
+                    // trompeur ; jamais de « File mise à jour. » pour un POST
+                    // refusé.
+                    const status = this.lastApiError?.status;
+                    abandonOwnMoves(status === 409
+                        ? (confirmedMoves > 0
+                            ? 'Un déplacement enregistré, le suivant refusé : la file a changé.'
+                            : 'Impossible de réordonner : la file vient de changer.')
+                        : status === 404
+                            ? 'Réordonnancement indisponible : mets à jour le serveur.'
+                            : 'Impossible de réordonner. Réessaie dans un instant.');
+                    await this.refreshPlaybackState();
+                    return;
+                }
+                // Confirmé : mouvement consommé AVANT l'adoption (le hook de
+                // updatePlaybackUi ne doit pas le rejouer) ; la base confirmée
+                // est mise à jour avant l'adoption (le hook y retrouve son
+                // optimisme pour les mouvements restants) ; l'époque de
+                // confirmation invalide les GET /playback_state partis avant.
+                this.pendingQueueMoves.shift();
+                this.pendingQueueBaseIds = data.queue.map(track => track?.__sessionIndex ?? null);
+                this.queueReorderEpoch = (this.queueReorderEpoch || 0) + 1;
+                confirmedMoves += 1;
+                this.updatePlaybackUi(data);
+                this.clearNextTrackPrefetch();
+                if (!data.first_track_special_pending) {
+                    void this.prefetchUpcomingTrack(data.queue || []);
+                }
+                // Statut succès seulement quand TOUT est confirmé (aucun
+                // « succès » si un nouveau mouvement est en vol) et honnête :
+                // l'ordre final égal à la baseline = net zéro.
+                if (this.pendingQueueMoves.length === 0) {
+                    this.setQueueReorderStatus(this.queueNetZeroStatus(
+                        data.queue.map(track => track?.__sessionIndex ?? null)));
+                }
             }
         }).finally(() => {
             if (this.queueEditPromise === task) this.queueEditPromise = null;
         });
         this.queueEditPromise = task;
-        return task.catch(() => {
-            // Le catch ne touche jamais un autre compte.
+        return task.catch(error => {
+            console.warn('[queue-reorder] error', { name: error?.name || 'Error' });
+            // Purge SÉLECTIVE : seulement les mouvements de CETTE opération
+            // (propriétaire/époque) — ceux d'un nouveau compte sont préservés.
+            this.pendingQueueMoves = (this.pendingQueueMoves || [])
+                .filter(move => !(move.ownerId === ownerId && move.generation === generation));
+            this.pendingQueueBaseIds = this.pendingQueueMoves.length > 0 ? this.pendingQueueBaseIds : null;
+            this.queueOperationBaselineIds = null;
+            // Garde AVANT le rendu/statut/refresh : jamais rien toucher pour
+            // un compte changé — ses états restent intacts.
             if ((this.currentUser?.id ?? null) !== ownerId
                 || (this.accountPlaybackGeneration || 0) !== generation) return;
-            this.showNotice('Réordonnancement impossible. Réessaie dans un instant.', true);
+            this.renderUpcomingQueue(Array.isArray(this.lastPlaybackState?.queue) ? this.lastPlaybackState.queue : []);
+            this.setQueueReorderStatus('Impossible de réordonner. Réessaie dans un instant.');
             return this.refreshPlaybackState();
         });
     },

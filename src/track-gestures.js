@@ -7,6 +7,9 @@ export const SWIPE_BACK_EDGE_PX = 40;
 // mouvement ; tout déplacement avant ce seuil annule le hold.
 export const QUEUE_REORDER_HOLD_MS = 350;
 export const QUEUE_REORDER_DRAG_THRESHOLD = 10;
+// Watchdog d'inactivité : un geste actif sans mouvement est annulé (statut
+// visible, JAMAIS de drop automatique — le drop exige un touchend prouvé).
+export const QUEUE_REORDER_WATCHDOG_MS = 10000;
 
 // Réordonnancement « À suivre » par appui long (issue #48) : tactile via
 // touch* (move non passif ; preventDefault UNIQUEMENT après activation — le
@@ -15,21 +18,55 @@ export const QUEUE_REORDER_DRAG_THRESHOLD = 10;
 // géométrie (rangées dont le milieu est au-dessus du pointeur, hors source)
 // au move et au drop ; indicateur `queue-reorder-target` sur la rangée cible ;
 // offset visuel conservé sur la rangée soulevée. Le drop appelle onDrop
-// ({ from, to, snapshot }) avec les positions affichées ; retourne une
-// fonction de détachement.
-export function bindQueueReorder(row, { onDrop, snapshotOf } = {}) {
+// ({ from, to, snapshot }) avec les positions affichées ; onCancel (reason)
+// signale les gestes interrompus (touchcancel/touchend sans correspondance,
+// watchdog, page cachée, rangée détruite) et les no-op (from === to) —
+// jamais pendant le pré-hold (scroll ordinaire). APRÈS activation, la fin du
+// geste est aussi écoutée en CAPTURE au document (touchend/touchcancel/
+// visibilitychange — enregistrés à l'activation, retirés dans cancel()) :
+// un touchend dérouté hors de la rangée n'est plus perdu ; la capture traite
+// AVANT la bulle de la rangée et neutralise drag → jamais de double drop ;
+// une cible DÉTACHÉE ne traverse jamais le document (spec) — le cas reste
+// servi par les listeners de la rangée (lost-row). Touchcancel/fin d'un AUTRE
+// doigt : ignorés (changedTouches fait foi). Retourne un détachement.
+export function bindQueueReorder(row, { onDrop, snapshotOf, onCancel, rowSelector = '.queue-track',
+	eligibleRows = null, watchdogMs = QUEUE_REORDER_WATCHDOG_MS } = {}) {
 	row.tabIndex = 0;
 	let holdTimer = null;
 	let drag = null;
 	let scrollFrame = null;
+	let watchdogTimer = null;
+	const documentListeners = [];
 	const HOLD_MS = QUEUE_REORDER_HOLD_MS;
 	const THRESHOLD = QUEUE_REORDER_DRAG_THRESHOLD;
 
+	// Rangées participantes : par sélecteur (file) ou par fonction
+	// d'éligibilité (« En cours » : seules les rangées présentes dans les 20
+	// prochains morceaux — recalculé à chaque geste, jamais en cache).
+	const rows = () => (eligibleRows ? eligibleRows() : [...row.parentElement.querySelectorAll(rowSelector)]);
+	const isEligible = () => !eligibleRows || eligibleRows().includes(row);
+
+	// Capture documentaire : enregistrée UNIQUEMENT après le hold (geste
+	// actif), retirée dans cancel() — document absent = dégradation sûre.
+	const addDocumentListener = (type, handler) => {
+		if (!globalThis.document?.addEventListener) return;
+		globalThis.document.addEventListener(type, handler, true);
+		documentListeners.push([type, handler]);
+	};
+	const removeDocumentListeners = () => {
+		for (const [type, handler] of documentListeners.splice(0)) {
+			globalThis.document?.removeEventListener?.(type, handler, true);
+		}
+	};
+
 	const cancel = () => {
 		if (holdTimer) clearTimeout(holdTimer);
+		if (watchdogTimer) clearTimeout(watchdogTimer);
 		if (scrollFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(scrollFrame);
+		watchdogTimer = null;
 		holdTimer = null;
 		scrollFrame = null;
+		removeDocumentListeners();
 		drag = null;
 		row.classList.remove('queue-reorder-dragging');
 		row.style.removeProperty('--reorder-offset');
@@ -50,7 +87,6 @@ export function bindQueueReorder(row, { onDrop, snapshotOf } = {}) {
 		}
 	}, true);
 
-	const rows = () => [...row.parentElement.querySelectorAll('.queue-track')];
 	const findIndex = () => rows().indexOf(row);
 	const destinationIndex = () => {
 		// Destination = nombre de rangées AUTRES que la source dont le milieu
@@ -80,12 +116,31 @@ export function bindQueueReorder(row, { onDrop, snapshotOf } = {}) {
 		if (host) {
 			const rect = host.getBoundingClientRect();
 			const margin = 48;
+			const before = host.scrollTop;
 			if (drag.currentY < rect.top + margin) host.scrollTop -= 12;
 			else if (drag.currentY > rect.bottom - margin) host.scrollTop += 12;
+			// Compenser la variation de scrollTop : la rangée reste ancrée
+			// au doigt pendant que le conteneur défile.
+			drag.scrollCompensation = (drag.scrollCompensation || 0) + (host.scrollTop - before);
+			updateDragOffset();
 		}
 		// La destination suit le scroll (les rects ont bougé).
 		markTarget();
 		if (typeof requestAnimationFrame === 'function') scrollFrame = requestAnimationFrame(autoScroll);
+	};
+
+	// Watchdog : JAMAIS de drop automatique — annulation visible seulement.
+	const watchdogExpired = () => {
+		watchdogTimer = null;
+		if (!drag?.activated) return;
+		console.warn('[queue-reorder] watchdog');
+		cancel();
+		onCancel?.('watchdog');
+	};
+	const armWatchdog = () => {
+		if (!Number.isFinite(watchdogMs) || watchdogMs <= 0 || typeof setTimeout !== 'function') return;
+		if (watchdogTimer) clearTimeout(watchdogTimer);
+		watchdogTimer = setTimeout(watchdogExpired, watchdogMs);
 	};
 
 	const activate = () => {
@@ -94,18 +149,70 @@ export function bindQueueReorder(row, { onDrop, snapshotOf } = {}) {
 		if (!row.isConnected) { cancel(); return; }
 		drag = { ...drag, activated: true };
 		row.classList.add('queue-reorder-dragging');
+		if (drag.id !== undefined) {
+			// TACTILE seulement : fin du geste capturée au document — la
+			// capture traite AVANT la bulle de la rangée et neutralise drag
+			// (jamais de double drop) ; retirées dans cancel() — aucune
+			// écoute globale permanente. La souris a déjà setPointerCapture.
+			addDocumentListener('touchend', event => {
+				if (!drag?.activated) return;
+				const touch = [...(event.changedTouches || [])].find(t => t.identifier === drag.id);
+				// Fin d'un AUTRE doigt : ignorée, le drag reste actif.
+				if (!touch) return;
+				drop(touch.clientY);
+			});
+			addDocumentListener('touchcancel', event => {
+				if (!drag?.activated) return;
+				// touchcancel d'un AUTRE doigt : ignoré (changedTouches fait
+				// foi ; sans information fiable, annulation par prudence).
+				// TouchList réel : PAS un Array — itérable seulement.
+				const touches = Array.from(event?.changedTouches || []);
+				if (touches.length > 0
+					&& !touches.some(t => t.identifier === drag.id)) return;
+				const wasActive = Boolean(drag?.activated);
+				cancel();
+				if (wasActive) {
+					console.warn('[queue-reorder] touchcancel');
+					onCancel?.('touchcancel');
+				}
+			});
+			// Page cachée pendant le geste : aucun touchend ne viendra.
+			addDocumentListener('visibilitychange', () => {
+				if (!drag?.activated || globalThis.document?.hidden !== true) return;
+				console.warn('[queue-reorder] hidden');
+				cancel();
+				onCancel?.('watchdog');
+			});
+			armWatchdog();
+		}
 		if (typeof requestAnimationFrame === 'function') scrollFrame = requestAnimationFrame(autoScroll);
 		markTarget();
 	};
 
+	const updateDragOffset = () => {
+		// Offset ancré au doigt, compensation du scrollTop incluse.
+		row.style.setProperty('--reorder-offset',
+			`${drag.currentY - drag.startY + (drag.scrollCompensation || 0)}px`);
+	};
+
 	const moveDrag = clientY => {
 		drag.currentY = clientY;
-		row.style.setProperty('--reorder-offset', `${clientY - drag.startY}px`);
+		// Activité : le watchdog est réarmé (tactile seulement).
+		if (drag.id !== undefined) armWatchdog();
+		updateDragOffset();
 		markTarget();
 	};
 
 	const drop = (clientY = null) => {
-		if (!drag?.activated || !row.isConnected) { cancel(); return; }
+		if (!drag?.activated) { cancel(); return; }
+		if (!row.isConnected) {
+			// Rangée détruite pendant le drag (rendu concurrent) : drop
+			// perdu — signalé, jamais silencieux (UX 4).
+			cancel();
+			console.warn('[queue-reorder] lost-row');
+			onCancel?.('lost-row');
+			return;
+		}
 		// Captures AVANT cancel : cancel remet drag à null.
 		const { fromIndex: from, snapshot } = drag;
 		// Destination actualisée avec la position finale du pointeur.
@@ -113,15 +220,27 @@ export function bindQueueReorder(row, { onDrop, snapshotOf } = {}) {
 		const to = destinationIndex();
 		cancel();
 		suppressClickUntil = Date.now() + 500;
-		if (onDrop && from !== to) onDrop({ from, to, snapshot });
+		if (from === to) {
+			// No-op observable : le geste a été activé mais la destination
+			// est la position d'origine — jamais silencieux.
+			console.warn('[queue-reorder] no-move', { from, to });
+			onCancel?.('no-move');
+			return;
+		}
+		if (onDrop) onDrop({ from, to, snapshot });
 	};
 
 	// --- Tactile (scroll natif préservé avant activation) ---
 	row.addEventListener('touchstart', event => {
 		if (event.touches.length !== 1) { cancel(); return; }
 		const touch = event.touches[0];
-		// Le hold exige une rangée toujours rattachée et hors contrôles.
-		if (!row.isConnected || event.target.closest('button, input, a, [data-soundcloud-artist-url], [data-track-artist]')) return;
+		// Le drag tactile part de la POIGNÉE explicite : touch-action:none y
+		// est fixé avant le contact (efficace — MDN/Chrome), le reste de la
+		// rangée garde le scroll natif vertical intégral.
+		if (!event.target.closest('.queue-reorder-handle')) return;
+		// Le hold exige une rangée toujours rattachée et ÉLIGIBLE (« En
+		// cours » : présentes dans les 20 prochains seulement).
+		if (!row.isConnected || !isEligible()) return;
 		drag = { startX: touch.clientX, startY: touch.clientY, currentY: touch.clientY,
 			activated: false, fromIndex: findIndex(), id: touch.identifier,
 			snapshot: snapshotOf?.() ?? [] };
@@ -132,9 +251,28 @@ export function bindQueueReorder(row, { onDrop, snapshotOf } = {}) {
 		}, HOLD_MS);
 	}, { passive: true });
 	row.addEventListener('touchmove', event => {
-		// Multi-touch : le hold/drag est annulé immédiatement.
-		if (event.touches.length !== 1) { cancel(); return; }
-		if (!drag || !row.isConnected) { cancel(); return; }
+		// Multi-touch : le hold/drag est annulé immédiatement ; APRÈS
+		// activation c'est un abandon de drag → signalé (pré-hold muet).
+		if (event.touches.length !== 1) {
+			const wasActive = Boolean(drag?.activated);
+			cancel();
+			if (wasActive) {
+				console.warn('[queue-reorder] multi-touch');
+				onCancel?.('touchcancel');
+			}
+			return;
+		}
+		if (!drag) { cancel(); return; }
+		if (!row.isConnected) {
+			// Rangée détruite pendant le drag : abandon signalé.
+			const wasActive = Boolean(drag.activated);
+			cancel();
+			if (wasActive) {
+				console.warn('[queue-reorder] lost-row');
+				onCancel?.('lost-row');
+			}
+			return;
+		}
 		const touch = [...event.touches].find(t => t.identifier === drag.id);
 		if (!touch) return;
 		if (!drag.activated) {
@@ -147,23 +285,41 @@ export function bindQueueReorder(row, { onDrop, snapshotOf } = {}) {
 		}
 		// Seulement APRÈS activation : le scroll natif s'arrête pour le drag.
 		event.preventDefault();
-		moveDrag(touch.clientX, touch.clientY);
+		moveDrag(touch.clientY);
 	}, { passive: false });
 	row.addEventListener('touchend', event => {
 		if (!drag) return;
 		const touch = [...event.changedTouches].find(t => t.identifier === drag.id);
-		if (touch) drop(touch.clientY);
-		else cancel();
+		if (touch) { drop(touch.clientY); return; }
+		// Touchend sans la touche du drag : interruption observable si le
+		// geste était actif (jamais pendant le pré-hold / scroll ordinaire).
+		const wasActive = Boolean(drag?.activated);
+		cancel();
+		if (wasActive) {
+			console.warn('[queue-reorder] touchend-mismatch');
+			onCancel?.('touchend-mismatch');
+		}
 	});
-	row.addEventListener('touchcancel', cancel);
+	row.addEventListener('touchcancel', () => {
+		// Le navigateur a repris le geste (Chrome Android le fait parfois
+		// après l'activation) : signalé visiblement, jamais silencieux.
+		const wasActive = Boolean(drag?.activated);
+		cancel();
+		if (wasActive) {
+			console.warn('[queue-reorder] touchcancel');
+			onCancel?.('touchcancel');
+		}
+	});
 
-	// --- Souris (pointer) : appui long + déplacement vertical ---
+	// --- Souris (pointer) : appui long sur la rangée entière (poignée
+	// incluse — c'est un bouton, elle serait sinon exclue) ---
 	const mouseEligible = event => event.pointerType !== 'touch'
 		&& event.isPrimary && event.button === 0
-		&& !event.target.closest('button, input, a, [data-soundcloud-artist-url], [data-track-artist]');
+		&& (event.target.closest('.queue-reorder-handle')
+			|| !event.target.closest('button, input, a, [data-soundcloud-artist-url], [data-track-artist]'));
 	row.addEventListener('pointerdown', event => {
 		if (!mouseEligible(event)) return;
-		if (!row.isConnected) return;
+		if (!row.isConnected || !isEligible()) return;
 		drag = { startX: event.clientX, startY: event.clientY, currentY: event.clientY,
 			activated: false, fromIndex: findIndex(), pointerId: event.pointerId,
 			snapshot: snapshotOf?.() ?? [] };
@@ -176,7 +332,16 @@ export function bindQueueReorder(row, { onDrop, snapshotOf } = {}) {
 	});
 	row.addEventListener('pointermove', event => {
 		if (!drag || event.pointerType === 'touch' || drag.pointerId !== event.pointerId) return;
-		if (!row.isConnected) { cancel(); return; }
+		if (!row.isConnected) {
+			// Rangée détruite pendant le drag : abandon signalé.
+			const wasActive = Boolean(drag.activated);
+			cancel();
+			if (wasActive) {
+				console.warn('[queue-reorder] lost-row');
+				onCancel?.('lost-row');
+			}
+			return;
+		}
 		if (!drag.activated) {
 			if (Math.abs(event.clientX - drag.startX) > THRESHOLD
 				|| Math.abs(event.clientY - drag.startY) > THRESHOLD) {
@@ -190,19 +355,40 @@ export function bindQueueReorder(row, { onDrop, snapshotOf } = {}) {
 		if (!drag || event.pointerType === 'touch' || drag.pointerId !== event.pointerId) return;
 		drop(event.clientY);
 	});
-	// Perte de capture : le drag est annulé (jamais un drop ambigu).
-	row.addEventListener('lostpointercapture', () => {
-		if (drag?.activated) cancel();
+	// Perte de capture : TACTILE ignoré — la WebView libère la capture au
+	// pointerup AVANT le touchend (pointerup tactile ignoré, puis capture
+	// perdue, puis touchend) : annuler ici perdrait le drop, la fin tactile
+	// passe par touchend/touchcancel (+ capture documentaire + watchdog).
+	// Souris : protection conservée (jamais un drop ambigu) ; un autre
+	// pointeur est ignoré quand l'information existe.
+	row.addEventListener('lostpointercapture', event => {
+		if (drag?.id !== undefined) return;
+		if (!drag?.activated) return;
+		if (event?.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
+		cancel();
+		console.warn('[queue-reorder] lost-capture');
+		onCancel?.('lost-capture');
 	});
-	row.addEventListener('pointercancel', cancel);
-	// Accès clavier raisonnable : Alt+↑/↓ (hors liens/boutons) demande le
+	row.addEventListener('pointercancel', () => {
+		const wasActive = Boolean(drag?.activated);
+		cancel();
+		if (wasActive) {
+			console.warn('[queue-reorder] pointercancel');
+			onCancel?.('pointercancel');
+		}
+	});
+	// Accès clavier raisonnable : Alt+↑/↓ (y compris depuis la poignée
+	// focalisée, mais jamais depuis un autre bouton/lien) demande le
 	// réordonnancement — AUCUN déplacement DOM optimiste, la réponse serveur
 	// re-rend la liste.
 	row.addEventListener('keydown', event => {
 		if (!event.altKey) return;
-		if (event.target.closest('button, input, a')) return;
+		if (!event.target.closest('.queue-reorder-handle')
+			&& event.target.closest('button, input, a')) return;
 		if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
 		const from = findIndex();
+		// Rangée non participante (« En cours » hors des 20 prochains) : rien.
+		if (from < 0) return;
 		const to = event.key === 'ArrowUp' ? from - 1 : from + 1;
 		if (to < 0 || to >= rows().length) return;
 		event.preventDefault();
