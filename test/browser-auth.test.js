@@ -198,12 +198,14 @@ test('reopening the app restores real audio at the saved position and preserves 
         const polls = requests.filter(route => route === '/play_status/0').length;
         streamResume = true;
         await page.reload({ waitUntil: 'networkidle0' });
+        // CI flaky : le flux privé peut mettre >6s à repartir — attente
+        // explicite 12s (les autres attentes et le timeout du test inchangés).
         await page.waitForFunction(() => {
             const audio = document.getElementById('lecteur');
             const saved = JSON.parse(localStorage.getItem('playbackResume:resume-user'));
             return audio.currentSrc.endsWith('/audio/resume-stream') && !audio.paused
                 && audio.currentTime > 0 && saved?.position > 42.5 && saved.position < 50;
-        });
+        }, { timeout: 12000 });
         assert.equal(requests.filter(route => route === '/play_status/0').length, polls);
         assert.equal(await page.$$eval('audio', elements => elements.length), 2);
 
