@@ -210,11 +210,60 @@ test('reopening the app restores real audio at the saved position and preserves 
         assert.equal(await page.$$eval('audio', elements => elements.length), 2);
 
 	} catch (error) {
-		t.diagnostic(JSON.stringify(await page.evaluate(() => {
-			const audio = document.getElementById('lecteur');
-			return { position: audio.currentTime, paused: audio.paused, source: audio.currentSrc,
-				ready: audio.readyState, saved: localStorage.getItem('playbackResume:resume-user') };
-		})));
+		// Diagnostic de la sonde SANS throw : chaque lecture est guardée ; la
+		// capture PRÉCÈDE le save forcé (diagnostic, jamais pour faire passer).
+		try {
+			t.diagnostic(JSON.stringify(await page.evaluate(async () => {
+				const audio = document.getElementById('lecteur');
+				// App n'est pas stocké dans ce test : import dynamique du
+				// module (singleton) comme dans le setup du test.
+				const app = window.fixtureApp
+					?? await import(document.querySelector('script[type="module"]').src)
+						.then(module => module.App).catch(() => null);
+				const safe = value => {
+					try { return typeof value === 'function' ? value() : value; }
+					catch (probeError) { return `probeError: ${probeError.message}`; }
+				};
+				const capture = {
+					position: audio?.currentTime ?? null, paused: audio?.paused ?? null,
+					source: audio?.currentSrc ?? null, ready: audio?.readyState ?? null,
+					saved: localStorage.getItem('playbackResume:resume-user'),
+					// Identités des éléments : le flux joue-t-il sur l'élément
+					// que l'app considère (lecteur/specialPlayer) ?
+					specialPlayerIsLecteur: app ? app.specialPlayer === audio : null,
+					lecteurIsDom: app ? app.lecteur === audio : null,
+					audioEventPlayersHasLecteur: app ? safe(() => app.audioEventPlayers?.has?.(audio)) : null,
+					activePlayer: app ? safe(() => {
+						const player = app.activeAudioPlayer?.();
+						return player ? { id: player.id ?? null, currentSrc: player.currentSrc ?? null } : null;
+					}) : null,
+					currentSpecialStream: app?.currentSpecialStream
+						? { id: app.currentSpecialStream.id, startPosition: app.currentSpecialStream.startPosition,
+							durationSeconds: app.currentSpecialStream.durationSeconds ?? null }
+						: null,
+					currentId: app?.currentId ?? null,
+					playerStateCurrentTrack: app?.playerState?.currentTrack
+						? { title: app.playerState.currentTrack.title ?? null, type: app.playerState.currentTrack.type ?? null } : null,
+					playerStateCurrentTime: app?.playerState?.currentTime ?? null,
+					restoringPlayback: app?.restoringPlayback ?? null,
+					pendingPlaybackSeek: app?.pendingPlaybackSeek ?? null,
+					suppressMainPlayerEvents: app?.suppressMainPlayerEvents ?? null,
+					suppressSpecialPlayerEvents: app?.suppressSpecialPlayerEvents ?? null,
+					lastPlaybackSave: app ? safe(() => app.lastPlaybackSave ? Date.now() - app.lastPlaybackSave : null) : null,
+					storageKey: app ? safe(() => app.playbackStorageKey?.()) : null
+				};
+				// SONDE : save forcé APRÈS la capture (diagnostic uniquement).
+				try {
+					app?.savePlaybackPosition?.(true);
+					capture.savedAfterForced = localStorage.getItem('playbackResume:resume-user');
+				} catch (saveError) {
+					capture.savedAfterForced = `probeError: ${saveError.message}`;
+				}
+				return capture;
+			})));
+		} catch (diagnosticError) {
+			t.diagnostic(`probe unavailable: ${diagnosticError.message}`);
+		}
 		throw error;
 	} finally {
 		await page.close();
