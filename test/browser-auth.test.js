@@ -919,6 +919,18 @@ test('expanded player synchronizes shuffle and repeats audio until disabled', { 
 		await page.evaluate(() => { window.shuffleFailure = true; });
 		await page.click('#overlayShuffle');
 		assert.equal(await page.$eval('#overlayShuffle', el => el.getAttribute('aria-pressed')), 'true');
+		// Compteur de répétitions : les clics cyclent 1→2→3 puis 0 ; le
+		// compteur restant est visible dans le title/aria-label du bouton.
+		for (const expected of ['1', '2', '3']) {
+			await page.click('#reloadBtn');
+			assert.equal(await page.$eval('#reloadBtn', el => el.getAttribute('aria-pressed')), 'true');
+			assert.match(await page.$eval('#reloadBtn', el => el.getAttribute('aria-label')), new RegExp(`${expected} fois`));
+		}
+		await page.click('#reloadBtn');
+		assert.equal(await page.$eval('#reloadBtn', el => el.getAttribute('aria-pressed')), 'false');
+		assert.equal(await page.evaluate(() => window.nextCalls), 0);
+		// Une relecture programmée : le flux (WAV synthétique) se termine,
+		// est REJOUÉ une fois (pas de boucle native), puis la file avance.
 		await page.click('#reloadBtn');
 		await page.evaluate(() => {
 			// Short synthetic WAV, no project media or external service.
@@ -935,12 +947,11 @@ test('expanded player synchronizes shuffle and repeats audio until disabled', { 
 			audio.src = URL.createObjectURL(new Blob([data], { type: 'audio/wav' }));
 			return audio.play();
 		});
-		await page.waitForFunction(() => window.loops >= 2, { timeout: 5000 });
-		assert.equal(await page.evaluate(() => window.nextCalls), 0);
-		assert.equal(await page.$eval('#reloadBtn', el => el.getAttribute('aria-pressed')), 'true');
-		await page.click('#reloadBtn');
-		await page.waitForFunction(() => window.nextCalls === 1, { timeout: 5000 });
+		// Le compteur de 1 = UNE relecture : le ended rejoue (restart = seek
+		// à 0) puis le second ended avance dans la file (nextSong mocké).
+		await page.waitForFunction(() => window.loops >= 1 && window.nextCalls === 1, { timeout: 10000 });
 		assert.equal(await page.$eval('#reloadBtn', el => el.getAttribute('aria-pressed')), 'false');
+		assert.equal(await page.evaluate(() => window.nextCalls), 1);
 	} finally {
 		await page.close();
 	}
