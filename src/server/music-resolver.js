@@ -50,6 +50,36 @@ function variants(value) {
 	return [...new Set(normalize(value).match(VARIANTS) || [])].sort().join('|');
 }
 
+// Suffixes promotionnels YouTube, DÉLIMITÉS (-, //, |, –) et FINAUX
+// seulement : un mot promo connu (clip officiel, official video/audio,
+// lyrics, visualizer, hd, 4k…) est retiré, et une ANNÉE NUE adjacente n'est
+// retirée QUE dans la même chaîne promo — une année seule (un morceau
+// littéralement nommé 1984 ou 2019) n'est jamais touchée, le garde
+// numérique continue donc de rejeter les enregistrements sans rapport.
+const PROMO_SEGMENTS = new Set(['clip officiel', 'video officiel', 'official music video',
+	'official video', 'official audio', 'official', 'lyrics', 'lyric video',
+	'visualizer', 'hd', '4k', 'clip']);
+const BARE_YEAR = /^(?:19|20)\d{2}$/;
+
+function stripPromotionalSuffix(candidateTitle) {
+	const segments = String(candidateTitle || '').split(/\s+(?:[-–—|]|\/\/)\s+/);
+	if (segments.length < 2) return candidateTitle;
+	let promoSeen = false;
+	let end = segments.length;
+	while (end > 1) {
+		const segment = normalize(segments[end - 1]);
+		if (PROMO_SEGMENTS.has(segment)) { promoSeen = true; end -= 1; continue; }
+		if (BARE_YEAR.test(segment)
+			&& (promoSeen
+				|| (end >= 3 && PROMO_SEGMENTS.has(normalize(segments[end - 2]))))) {
+			end -= 1;
+			continue;
+		}
+		break;
+	}
+	return end === segments.length ? candidateTitle : segments.slice(0, end).join(' - ');
+}
+
 export function selectMusicMatch(song, results = []) {
 	const title = normalize(cleanTitle(song.title || song.name));
 	const fullArtist = cleanArtist(song.artist);
@@ -82,6 +112,10 @@ export function selectMusicMatch(song, results = []) {
 				}
 			}
 		}
+		// Suffixes promotionnels délimités et finaux ('// Clip officiel //
+		// 2019') retirés APRÈS le crédit, avant les gardes chiffres/score —
+		// une année seule ou un titre d'année ('1984') n'est jamais touché.
+		candidateTitle = stripPromotionalSuffix(candidateTitle);
 		if (variants(song.title || song.name) !== variants(candidateTitle)) continue;
 		const normalizedTitle = normalize(candidateTitle);
 		if ((title.match(/\d+/g) || []).join('|') !== (normalizedTitle.match(/\d+/g) || []).join('|')) continue;

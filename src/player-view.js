@@ -1,4 +1,16 @@
 import { artistLinksMarkup } from './artist-view.js';
+import { bindQueueReorder } from './track-gestures.js';
+
+// Chaque liste conserve son DOM tant que le markup rendu est identique :
+// le snapshot natif publié chaque seconde (lecture en cours) ne détache
+// plus une rangée en cours de drag ni n'écrase l'ordre visuel.
+const upcomingMarkupCache = new WeakMap();
+
+// Rendu en attente : un conteneur avec un drag actif n'est jamais réassigné
+// (la rangée ne doit pas être détruite par un rendu périodique natif ou un
+// refresh concurrent) ; le markup différé est jeté au rattrapage — le rendu
+// frais est toujours plus récent, jamais les deux (aucun flicker).
+const upcomingPendingMarkup = new WeakMap();
 
 export const playerView = {
     setCurrentHighlight(currentId) {
@@ -28,6 +40,9 @@ export const playerView = {
         return currentEl?.querySelector('.song-title')?.innerText || currentEl?.innerText?.replace('⚙️', '').trim() || '';
     },
 
+    // Chaque liste conserve son DOM tant que le markup rendu est identique
+    // (cache module au-dessus) ; les compteurs restent à jour et les vrais
+    // changements re-rendent.
     renderUpcomingQueue(queue = []) {
         const containers = this.upcomingContainers?.length
             ? this.upcomingContainers
@@ -40,26 +55,23 @@ export const playerView = {
             count.innerText = countLabel;
         });
 
-        if (safeQueue.length === 0) {
-            containers.forEach((container) => {
-                container.innerHTML = '<li class="queue-empty">Aucune musique à suivre</li>';
-            });
-            return;
-        }
-
-        const markup = safeQueue.map((track, index) => {
+        const markup = safeQueue.length === 0
+            ? '<li class="queue-empty">Aucune musique à suivre</li>'
+            : safeQueue.map((track, index) => {
             const title = this.escapeHtml(track.title || track.name || 'Titre inconnu');
             const meta = [artistLinksMarkup(track), this.escapeHtml(track.album || '')].filter(Boolean).join(' • ') || this.escapeHtml(track.type || '');
             const cover = this.escapeHtml(track.albumCoverURL || track.thumbnail || '');
             const trackIndex = track.__sessionIndex ?? track.id ?? '';
+            // La pochette (ou son placeholder) EST la poignée de drag tactile :
+            // bouton 44×44 touch-action:none précontact, image non draggable.
             const coverMarkup = cover
-                ? `<img class="queue-cover" src="${cover}" alt="" width="42" height="42" loading="lazy">`
-                : '<div class="queue-cover queue-cover-placeholder"></div>';
+                ? `<img class="queue-cover" src="${cover}" alt="" width="42" height="42" loading="lazy" draggable="false">`
+                : '<div class="queue-cover queue-cover-placeholder" aria-hidden="true"></div>';
 
             return `
                 <li class="queue-track" data-track-id="${this.escapeHtml(trackIndex)}">
+                    <button type="button" class="queue-reorder-handle queue-reorder-cover" aria-label="Déplacer « ${title} » dans la file" title="Maintenir puis glisser pour changer l’ordre">${coverMarkup}</button>
                     <span class="queue-position">${index + 1}</span>
-                    ${coverMarkup}
                     <div class="queue-text">
                         <span class="queue-title">${title}</span>
                         <span class="queue-meta">${meta || '&nbsp;'}</span>
@@ -68,8 +80,68 @@ export const playerView = {
             `;
         }).join('');
 
+        const bindRows = (container) => {
+            // Réordonnancement par appui long (issue #48) : les deux listes
+            // (bureau et tiroir) partagent le même geste ; le snapshot des
+            // ids affichés est capturé au moment du geste.
+            const snapshotOf = () => [...container.querySelectorAll('.queue-track[data-track-id]')]
+                .slice(0, 20).map(row => Number(row.dataset.trackId));
+            container.querySelectorAll('.queue-track').forEach((row) => {
+                bindQueueReorder(row, {
+                    snapshotOf,
+                    onDrop: ({ from, to, snapshot }) => {
+                        // Étape visible : le drop déclenche l'enregistrement.
+                        this.setQueueReorderStatus('Enregistrement de la file…');
+                        void this.reorderQueueTracks({ from, to, snapshot });
+                        // Rattrapage du rendu différé sans effacer l'état
+                        // optimiste éventuel.
+                        this.renderOptimisticQueue?.();
+                    },
+                    onCancel: reason => {
+                        // Interruption navigateur, no-op ou geste perdu :
+                        // jamais silencieux.
+                        const messages = {
+                            'no-move': 'Déplacement insuffisant : aucun changement.',
+                            'touchcancel': 'Geste interrompu par le navigateur. Réessaie.',
+                            'touchend-mismatch': 'Geste interrompu par le navigateur. Réessaie.',
+                            'pointercancel': 'Geste interrompu. Réessaie.',
+                            'lost-capture': 'Geste interrompu. Réessaie.',
+                            'lost-row': 'Déplacement perdu : la liste a été actualisée. Réessaie.',
+                            'watchdog': 'Geste interrompu. Réessaie.'
+                        };
+                        this.setQueueReorderStatus(messages[reason] || 'Geste interrompu. Réessaie.');
+                        this.renderOptimisticQueue?.();
+                    }
+                });
+            });
+        };
+
         containers.forEach((container) => {
+            // Drag actif : la rangée en cours ne doit pas être détruite —
+            // rendu différé, rattrapé au prochain rendu ou au drop.
+            if (container.querySelector?.('.queue-reorder-dragging')) {
+                upcomingPendingMarkup.set(container, markup);
+                return;
+            }
+            // Rattrapage : le markup différé est toujours PLUS ANCIEN que le
+            // rendu frais — jeté, jamais appliqué avant le frais (un seul
+            // innerHTML, aucun flicker).
+            upcomingPendingMarkup.delete(container);
+            // Markup identique (snapshot natif) : les rangées restent vivantes.
+            if (upcomingMarkupCache.get(container) === markup) return;
             container.innerHTML = markup;
+            upcomingMarkupCache.set(container, markup);
+            bindRows(container);
+        });
+    },
+
+    // Statut inline du réordonnancement (les notices d'erreur sont masquées
+    // par l'app) : au-dessus de chaque liste (bureau et tiroir) ; vide =
+    // caché. Guards sûrs pour les faux DOM.
+    setQueueReorderStatus(message = '') {
+        document.querySelectorAll?.('[data-queue-reorder-status]')?.forEach?.((status) => {
+            status.textContent = message;
+            status.hidden = !message;
         });
     },
 
@@ -155,6 +227,15 @@ export const playerView = {
         this.playerState.nextTrack = this.playerState.queue[0] || null;
         this.setCurrentHighlight(currentId);
         this.renderUpcomingQueue(state.queue || []);
+        // Mouvements optimistes en attente : l'état serveur est adopté mais
+        // l'affichage GARDE les réordres non confirmés (rendu de liste
+        // seulement — jamais updatePlaybackUi récursif sur du spéculatif).
+        this.renderQueueWithPendingMoves?.();
+        // Éligibilité des poignées « En cours » (courant/historique ↔ candidats).
+        this.refreshPlaylistHandleEligibility?.();
+        // Projection de l'ordre de lecture dans « En cours » (cache signature,
+        // différée pendant un drag, scrollTop/repagination préservés).
+        this.refreshPlaylistQueueProjection?.();
         if (typeof state.random === 'boolean') this.updateShuffleUi(state.random);
 
         if (currentId !== null && currentId !== undefined) {

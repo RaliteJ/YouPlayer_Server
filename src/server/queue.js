@@ -207,6 +207,34 @@ export function syncSessionQueue(req, tracks) {
 	}
 }
 
+// Réordonnancement manuel de la file À VENIR (issue #48) : les positions
+// from/to sont des positions AFFICHÉES — l'affichage inverse la fin du
+// list_order (la file est consommée depuis la fin) : le tail valides est
+// donc RETOURNÉ avant le splice et re-retourné à la recomposition. La queue
+// cachée (hors du nombre affiché) et les entrées invalides gardent leurs
+// slots bruts à l'identique — jamais re-triées ; positions et doublons
+// préservés. Un vrai déplacement efface le range « Lire ensuite » (ordre
+// explicite) ; null si bornes invalides ou déplacement nul.
+export function reorderQueueOrder(listOrder, from, to, isValid = () => true, visibleCount = Infinity) {
+	const order = Array.isArray(listOrder) ? listOrder : [];
+	const validIndices = order
+		.map((id, index) => ({ id, index }))
+		.filter(({ id }) => isValid(id));
+	// Ordre AFFICHÉ : le tail des positions valides, retourné.
+	const visible = validIndices.slice(-visibleCount).reverse();
+	if (!Number.isInteger(from) || !Number.isInteger(to)
+		|| from < 0 || to < 0 || from === to
+		|| from >= visible.length || to >= visible.length) {
+		return null;
+	}
+	const moved = visible.splice(from, 1)[0];
+	visible.splice(to, 0, moved);
+	const hidden = validIndices.slice(0, validIndices.length - visible.length).map(({ id }) => id);
+	const reordered = [...hidden, ...visible.reverse().map(({ id }) => id)];
+	let cursor = 0;
+	return order.map(id => isValid(id) ? reordered[cursor++] : id);
+}
+
 export function getUpcomingQueue(req, limit = 20) {
 	const items = Array.isArray(req.session.items) ? req.session.items : [];
 	const list_order = Array.isArray(req.session.list_order) ? req.session.list_order : [];

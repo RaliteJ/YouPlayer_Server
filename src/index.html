@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=20261218-library-gap-fix">
+  <link rel="stylesheet" href="style.css?v=20261221-en-cours-queue-eligibility">
 </head>
 <body class="auth-required">
 <section id="auth" class="auth auth-screen">
@@ -111,12 +111,14 @@
               </span>
             </div>
             <ul id="playlist-list"></ul>
+            <p class="muted" data-queue-reorder-status role="status" hidden></p>
           </div>
           <aside class="queue-panel" aria-label="Prochaines musiques">
             <div class="queue-panel-header">
               <h2>À suivre</h2>
               <span id="upcoming-count">0 titre</span>
             </div>
+            <p class="muted" data-queue-reorder-status role="status" hidden></p>
             <ol id="upcoming-list" class="upcoming-list">
               <li class="queue-empty">Aucune musique à suivre</li>
             </ol>
@@ -554,6 +556,7 @@
         </div>
         <button id="queueCloseBtn" class="queue-close" type="button" aria-label="Fermer la file">&times;</button>
       </div>
+      <p class="muted" data-queue-reorder-status role="status" hidden></p>
       <ol id="queue-drawer-list" class="upcoming-list">
         <li class="queue-empty">Aucune musique à suivre</li>
       </ol>
