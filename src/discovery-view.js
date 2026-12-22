@@ -13,8 +13,13 @@ export function createDiscoveryView({ apiUrl: API_URL, fetchImpl = (...args) => 
         }
     },
 
-    openSongActionMenu(button, songData, { previewPlaylist = null, discovered = false, onPlay = null } = {}) {
+    openSongActionMenu(button, songData, { previewPlaylist = null, discovered = false, onPlay = null, allowDelete = true } = {}) {
         this.closeSongActionMenu();
+        // Mode multi-sélection de la RECHERCHE : le ⋯ d'un morceau coché
+        // ouvre le menu NORMAL — seule l'action « Ajouter à une playlist »
+        // applique le GROUPE coché ; les autres actions restent individuelles.
+        const group = this.spotifyExplorer?.groupAddPayloads?.(button) ?? null;
+        const groupSize = Array.isArray(group?.multiAdd) ? group.multiAdd.length : 0;
 
         const manualSourceId = this.currentUser?.role === 'user' ? spotifyTrackIdForSource(songData) : null;
         const menu = document.createElement('div');
@@ -22,10 +27,10 @@ export function createDiscoveryView({ apiUrl: API_URL, fetchImpl = (...args) => 
         menu.innerHTML = `
             <button type="button" data-action="play">Lire maintenant</button>
             <button type="button" data-action="next">Lire ensuite</button>
-            <button type="button" data-action="add">Ajouter à une playlist</button>
+            <button type="button" data-action="add">Ajouter à une playlist${groupSize ? ` (${groupSize})` : ''}</button>
             ${discovered && songData.type === 'spotify' ? '<button type="button" data-action="open">Ouvrir dans Spotify</button>' : ''}
             ${manualSourceId ? '<button type="button" data-action="source">Changer la source</button>' : ''}
-            ${!discovered && (previewPlaylist || !songData.__queueId) ? '<button type="button" data-action="delete" class="danger">Supprimer</button>' : ''}
+            ${!discovered && allowDelete !== false && (previewPlaylist || !songData.__queueId) ? '<button type="button" data-action="delete" class="danger">Supprimer</button>' : ''}
         `;
 
         const request = previewPlaylist
@@ -45,7 +50,8 @@ export function createDiscoveryView({ apiUrl: API_URL, fetchImpl = (...args) => 
             }
             if (action === 'add') {
                 this.closeSongActionMenu();
-                this.openAddModal(songData);
+                // Mode multi : le GROUPE coché ; sinon le morceau individuel.
+                this.openAddModal(group ?? songData);
             }
             if (action === 'source') {
                 this.closeSongActionMenu();
@@ -362,26 +368,67 @@ export function createDiscoveryView({ apiUrl: API_URL, fetchImpl = (...args) => 
         await this.fetchAvailablePlaylists();
     },
 
+    // --- Dernière playlist d'ajout RÉUSSI (par compte, localStorage guardé) ---
+    // Échecs, annulations et champs re-saisis ne changent jamais la
+    // mémorisation ; l'admin/anonyme utilise la clé « local ».
+    lastAddTargetKey() {
+        return `addTargetPlaylist:${this.currentUser?.id ?? 'local'}`;
+    },
+
+    rememberLastAddTarget(playlistName, ownerId) {
+        if (!playlistName) return;
+        // Ne mémoriser que pour le compte de l'ajout : un changement de
+        // compte pendant la requête (réponse tardive) ne fuit jamais la
+        // sélection vers le stockage d'un autre utilisateur.
+        if (ownerId !== undefined && (this.currentUser?.id ?? null) !== ownerId) return;
+        try { window.localStorage.setItem(this.lastAddTargetKey(), String(playlistName)); }
+        catch { /* stockage indisponible : aucune préselection, jamais bloquant */ }
+    },
+
+    lastAddTarget() {
+        try { return window.localStorage.getItem(this.lastAddTargetKey()); }
+        catch { return null; }
+    },
+
     // --- LOGIQUE DE LA POPUP ---
     async openAddModal(songData) {
         this.songPendingAdd = songData;
         this.modal.style.display = 'flex';
         this.modalInputNew.value = ""; // On vide le champ au cas où
         const isLocalUpload = songData?.type === 'local' && Boolean(songData.file);
-        this.modalLocalMetadata.hidden = !isLocalUpload;
+        this.modalLocalMetadata.hidden = !isLocalUpload || Boolean(songData?.multiAdd);
         this.modalLocalTitle.value = isLocalUpload ? songData.title || '' : '';
         this.modalLocalArtist.value = isLocalUpload ? songData.artist || '' : '';
         this.modalLocalArtwork.value = '';
+        // Ajout GROUPÉ (multi-sélection de recherche) : le titre le dit.
+        const groupSize = Array.isArray(songData?.multiAdd) ? songData.multiAdd.length : 0;
+        const heading = this.modal?.querySelector?.('h3');
+        if (heading) heading.textContent = groupSize
+            ? `Ajouter ${groupSize} titres à une playlist`
+            : 'Enregistrer la musique';
+
+        // Révision : une réouverture pendant un fetch en vol n'est pas
+        // écrasée par la réponse de l'ancienne ouverture.
+        const revision = (this.addModalRevision = (this.addModalRevision || 0) + 1);
 
         // Récupération des playlists existantes pour la liste déroulante
         const playlists = await this.apiFetch('/playlist_summaries');
+        if (revision !== this.addModalRevision || this.modal.style.display !== 'flex') return;
 
-        if (playlists) {
-            this.modalSelect.innerHTML = this.playlistEntries(playlists).filter(item => item.name !== LIKED_PLAYLIST)
-                .map((playlist) => this.playlistOptionMarkup(playlist))
-                .join('');
-        } else {
-            this.modalSelect.innerHTML = '<option value="">Aucune playlist trouvée</option>';
+        const entries = playlists
+            ? this.playlistEntries(playlists).filter(item => item.name !== LIKED_PLAYLIST)
+            : [];
+        this.modalSelect.innerHTML = entries.length
+            ? entries.map((playlist) => this.playlistOptionMarkup(playlist))
+            .join('')
+            : '<option value="">Aucune playlist trouvée</option>';
+        // Préselection du DERNIER AJOUT RÉUSSI (par compte) : seulement si
+        // la playlist existe encore dans la liste fraîche (jamais supprimée/
+        // renommée obsolète) ; à défaut, le défaut du HTML reste maître.
+        const last = this.lastAddTarget();
+        const finalName = last ? (last.endsWith('.json') ? last : `${last}.json`) : '';
+        if (finalName && entries.some(item => item.name === finalName)) {
+            this.modalSelect.value = finalName;
         }
     },
 
@@ -390,6 +437,53 @@ async confirmAddSong(playlistName) {
 
         // On s'assure que le nom finit bien par .json
         const finalPlaylistName = playlistName.endsWith('.json') ? playlistName : `${playlistName}.json`;
+        // Le compte de l'ajout est capturé AU DÉBUT : la mémorisation après
+        // la réponse ne fuit jamais vers un compte changé entre-temps.
+        const addOwnerId = this.currentUser?.id ?? null;
+
+        // ----------------------------------------------------
+        // CAS 0 : AJOUT GROUPÉ (multi-sélection de recherche) — les uploads
+        // locaux n'y entrent jamais ; `/update_playlist` séquentiel dans
+        // l'ordre visible, arrêt au PREMIER échec avec le compte exact, un
+        // seul toast final, double confirmation impossible, mémoire du
+        // dernier ajouter-to-une-playlist posée SEULEMENT si tout est passé.
+        // ----------------------------------------------------
+        if (Array.isArray(this.songPendingAdd.multiAdd) && this.songPendingAdd.multiAdd.length) {
+            if (this.confirmAddBusy) return;
+            this.confirmAddBusy = true;
+            const items = this.songPendingAdd.multiAdd;
+            let added = 0;
+            try {
+                for (const song of items) {
+                    if ((this.currentUser?.id ?? null) !== addOwnerId) {
+                        this.showNotice(`Ajout interrompu : ${added}/${items.length} (compte changé).`, true);
+                        return;
+                    }
+                    try {
+                        const response = await fetchImpl(`${API_URL}/update_playlist`, {
+                            method: 'POST',
+                            credentials: 'include',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ arg: { playlist: finalPlaylistName, song } })
+                        });
+                        if (!response.ok) {
+                            this.showNotice(`Ajout interrompu : ${added}/${items.length}. ${await this.responseErrorMessage(response, "Erreur lors de l'ajout.")}`, true);
+                            return;
+                        }
+                        added += 1;
+                    } catch (error) {
+                        this.showNotice(`Ajout interrompu : ${added}/${items.length}.`, true);
+                        return;
+                    }
+                }
+                this.showNotice(`${items.length} titres ajoutés à ${playlistName}.`);
+                this.modal.style.display = 'none';
+                this.rememberLastAddTarget(finalPlaylistName, addOwnerId);
+            } finally {
+                this.confirmAddBusy = false;
+            }
+            return;
+        }
 
         // ----------------------------------------------------
         // CAS 1 : C'EST UN FICHIER LOCAL A UPLOADER
@@ -419,6 +513,9 @@ async confirmAddSong(playlistName) {
                     this.showNotice(`Fichier envoyé et ajouté à ${playlistName}.`);
                     this.modal.style.display = 'none';
                     this.fileInput.value = ""; // On vide l'input
+                    // Succès d'upload local : mémorise la destination (le
+                    // compte doit toujours être celui de l'ajout).
+                    this.rememberLastAddTarget(finalPlaylistName, addOwnerId);
                 } else {
                     this.showNotice(await this.responseErrorMessage(response, "Erreur lors de l'envoi du fichier."));
                 }
@@ -447,6 +544,9 @@ async confirmAddSong(playlistName) {
                 if (response.ok) {
                     this.showNotice('Ajouté avec succès.');
                     this.modal.style.display = 'none';
+                    // Succès d'ajout distant : mémorise la destination (le
+                    // compte doit toujours être celui de l'ajout).
+                    this.rememberLastAddTarget(finalPlaylistName, addOwnerId);
                 } else {
                     this.showNotice(await this.responseErrorMessage(response, "Erreur lors de l'ajout."));
                 }
@@ -747,6 +847,8 @@ async confirmAddSong(playlistName) {
         })();
         const card = document.createElement('article');
         card.className = 'video-card soundcloud-card track-card';
+        // Identité de multi-sélection : le payload complet vit sur la carte.
+        card.dataset.youplayerTrack = JSON.stringify(song);
         const copy = document.createElement('div');
         copy.className = 'youtube-card-copy';
         const title = document.createElement('p');
@@ -1070,6 +1172,8 @@ async confirmAddSong(playlistName) {
                 thumbnail: result?.snippet?.thumbnails?.high?.url || result?.snippet?.thumbnails?.default?.url || '',
                 channelTitle: result?.snippet?.channelTitle || ''
             };
+            // Identité de multi-sélection : le payload complet vit sur la carte.
+            card.dataset.youplayerTrack = JSON.stringify(song);
             card.querySelector('.youtube-like').outerHTML = this.likeButtonMarkup(song).replace('class="song-like"', 'class="song-like youtube-like"');
             card.tabIndex = 0;
             card.setAttribute('aria-label', `Lire ${song.title}`);

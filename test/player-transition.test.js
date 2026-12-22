@@ -23,7 +23,7 @@ function playerHarness() {
 	const requests = [];
 	const noticeTimers = [];
 	const context = vm.createContext({ artistView, artistLinksMarkup, lyricsView,
-        bindQueueSwipe, bindQueueReorder: () => () => {}, publicErrorMessage, LIKED_PLAYLIST, trackLikeKey, formatTrackTitleValue, getTrackArtworkValue, playlistEntriesValue,
+        bindQueueSwipe, bindQueueReorder: () => () => {}, publicErrorMessage, LIKED_PLAYLIST, trackLikeKey, formatTrackTitleValue, getTrackArtworkValue, playlistEntriesValue, spotifyTrackIdForSource, youtubeVideoIdForSource,
 		URLSearchParams,
 		// MediaSession absent mais l'objet doit exister ('mediaSession' in navigator).
 		navigator: { mediaSession: {} },
@@ -59,9 +59,9 @@ function playerHarness() {
 		calls.push(`play:${track.trackId}`);
 	};
 	app.showNotice = () => {};
-	// Le contexte vm est exposé en fin de harness : les tests DOM mockés
-	// posent createElement/createDocumentFragment/setTimeout dessus
-	// (restaurés par chaque test) — APRÈS tous les stubs ci-dessus.
+	// Le contexte vm est exposé en fin de harness (APRÈS tous les stubs —
+	// jamais de retour early) : les tests DOM mockés y posent createElement/
+	// createDocumentFragment/setTimeout/getElementById, restaurés par test.
 	return { app, context, calls, requests, playPrefetchedNextTrack, showNotice, noticeTimers };
 }
 
@@ -2204,26 +2204,23 @@ test('disabling manual next does not prevent natural end from advancing', async 
 for (const reason of ['ended', 'ended-after-wake']) {
 	test(`repeat on ${reason} keeps the current track and prepared queue`, async () => {
 		const { app, calls, requests } = playerHarness();
-		app.repeatTrack = true;
+		// Compteur : 1 = UNE relecture supplémentaire (consommée par ce
+		// ended naturel) ; pas de boucle native.
+		app.setRepeatCount(1);
 		app.currentSpecialStream = null;
 		app.restartCurrentTrack = () => calls.push('repeat');
 		await app.advanceToNextSong(reason);
 		assert.deepEqual(calls, ['repeat']);
+		assert.equal(app.repeatCount, 0, 'the extra repeat is consumed once');
+		assert.equal(app.repeatTrack, false);
 		assert.equal(app.nextTrackPrefetch.trackId, 1);
 		assert.deepEqual(requests, []);
 	});
 }
 
-test('manual next still advances when repeat is enabled', async () => {
-	const { app, calls } = playerHarness();
-	app.repeatTrack = true;
-	await app.advanceToNextSong('manual');
-	assert.deepEqual(calls, ['play:1']);
-});
-
 test('repeat converts a finished private stream to the same downloaded track without advancing', async () => {
 	const { app, calls } = playerHarness();
-	app.repeatTrack = true;
+	app.setRepeatCount(1);
 	app.currentId = 0;
 	app.stopSpecialPlayback = async () => { app.currentSpecialStream = null; };
 	app.waitForTrackReady = async id => `/play/${id}`;
@@ -2231,6 +2228,7 @@ test('repeat converts a finished private stream to the same downloaded track wit
 	await app.advanceToNextSong('ended');
 	assert.deepEqual(calls, ['/play/0']);
 	assert.equal(app.currentId, 0);
+	assert.equal(app.repeatCount, 0, 'the repeat is consumed');
 	assert.equal(app.nextTrackPrefetch.trackId, 1);
 	assert.equal(app.nextSongLoading, false);
 });

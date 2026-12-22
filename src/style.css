@@ -3589,3 +3589,43 @@ li:hover {
 .sidebar-playlists button.is-current { background: var(--bg-active); }
 .sidebar-playlists .sidebar-playlist-pin { margin-left: auto; color: #f5c518; flex: none; font-size: 12px; }
 body.management-only .sidebar-playlists { display: none !important; }
+
+/* Options du morceau en cours (⋯ à droite du header élargi, miroir de la
+   flèche close) : même base `.player-icon-button` ; le header est flex avec
+   un spacer — aucun chevauchement ; [hidden] doit GAGNER sur le display du
+   bouton icône (sinon le bouton resterait visible/focalisable sans morceau
+   courant). */
+.player-icon-button[hidden] { display: none; }
+.player-options-button { flex: 0 0 auto; }
+
+/* Multi-sélection de la recherche (appui long sur un morceau) : case
+   gauche accessible 44px, rangée sélectionnée marquée, barre de statut
+   au-dessus de la liste (hors zone de défilement). */
+.multi-select-box {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  margin: 11px 0 11px -6px;
+  border: 2px solid var(--text-muted);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  align-self: center;
+}
+.multi-select-box:checked { background: var(--accent, #1ed760); border-color: var(--accent, #1ed760); }
+.multi-select-box:focus-visible { outline: 2px solid var(--accent, #1ed760); outline-offset: 2px; }
+.multi-select-active { position: relative; }
+.multi-selected { outline: 1px solid var(--accent, #1ed760); outline-offset: -1px; }
+.multi-select-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  border: 1px solid #333;
+  border-radius: 8px;
+  background: var(--bg-secondary, #18191d);
+  margin-bottom: 8px;
+}
+.multi-select-count { color: var(--text-muted); font-size: 13px; }

@@ -214,6 +214,11 @@ export const playerView = {
     },
 
     updatePlaybackUi(state = {}) {
+        // Identité du courant AVANT l'adoption : un VRAI nouveau morceau
+        // (même via un état extérieur — autre client/Android) remet le
+        // compteur de relectures à zéro ; le même morceau (snapshots
+        // périodiques, relectures, init) jamais.
+        const previousId = this.currentId;
         this.lastPlaybackState = state;
         const currentId = state.currentId ?? state.current?.id ?? null;
         this.currentId = currentId;
@@ -246,6 +251,18 @@ export const playerView = {
             this.updatePlayerArtwork(track);
         }
         this.renderPlayerTransport();
+        // État du bouton ⋯ du lecteur élargi : caché sans morceau courant,
+        // visible avec — suit chaque état de lecture.
+        this.updateNowPlayingMenuState?.();
+        // Vrai changement de morceau (les deux identités connues et
+        // différentes) : le compteur de l'ancien morceau ne doit pas
+        // rejouer sur le nouveau ; l'init (previousId null) et le même
+        // morceau ne réinitialisent jamais ; le propre nextSong a déjà
+        // remis le compteur (double remise inoffensive).
+        if (previousId != null && currentId != null
+            && String(previousId) !== String(currentId)) {
+            this.setRepeatCount?.(0);
+        }
     },
 
     updatePlayerDetails(track, fallbackTitle = '') {

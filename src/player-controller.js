@@ -396,14 +396,41 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
         await this.advanceToNextSong('error');
     },
 
+    // Répétition FINIE (issue : 0→1→2→3→0 = relectures SUPPLÉMENTAIRES) :
+    // setRepeatMode reste l'entrée de compat bool (restauration serveur :
+    // true = 1 relecture) ; le clic du bouton passe par cycleRepeat ; la
+    // boucle NATIVE n'est jamais utilisée (fichier ou flux) — sinon 'ended'
+    // ne part jamais et le compteur ne décrémente pas.
     setRepeatMode(enabled) {
+        this.setRepeatCount(enabled === true ? 1 : 0);
+    },
+
+    setRepeatCount(count) {
+        const remaining = Number.isInteger(count) && count > 0 ? Math.min(count, 3) : 0;
+        this.repeatCount = remaining;
+        this.repeatTrack = remaining > 0;
         this.crossfade?.cancel();
-        this.repeatTrack = enabled;
-        // Private live streams must switch to the downloaded file at their end.
-        if (this.lecteur) this.lecteur.loop = enabled && !this.currentSpecialStream;
-        const button = document.getElementById('reloadBtn');
-        button?.setAttribute('aria-pressed', String(enabled));
-        button?.setAttribute('title', enabled ? 'Désactiver la répétition du morceau' : 'Activer la répétition du morceau');
+        if (this.lecteur) this.lecteur.loop = false;
+        if (this.specialPlayer) this.specialPlayer.loop = false;
+        this.renderRepeatState?.();
+    },
+
+    cycleRepeat() {
+        this.setRepeatCount(((this.repeatCount || 0) + 1) % 4);
+    },
+
+    // Le compteur restant est rendu accessible (bouton #reloadBtn).
+    renderRepeatState() {
+        const button = document.getElementById?.('reloadBtn');
+        const count = this.repeatCount || 0;
+        button?.setAttribute('aria-pressed', String(count > 0));
+        const label = count > 0
+            ? `Répéter encore ${count} fois après ce morceau (clic pour changer)`
+            : 'Répéter le morceau : 1, 2 ou 3 relectures (clic pour cycler)';
+        button?.setAttribute('title', label);
+        button?.setAttribute('aria-label', label);
+        const text = button?.querySelector?.('span:last-child');
+        if (text) text.textContent = count > 0 ? `Relire ×${count}` : 'Relire';
     },
 
     async repeatCurrentTrack() {
@@ -595,7 +622,9 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
             nextUrl,
             ...context
         });
-        this.lecteur.loop = this.repeatTrack;
+        // JAMAIS de boucle native : le compteur de relectures gouverne (le
+        // 'ended' doit partir pour décrémenter) — fichier ET flux.
+        this.lecteur.loop = false;
         this.lecteur.src = nextUrl;
         this.logNextDiagnostic('CALL_LOAD', {
             playerInstanceId: this.diagnosticInstanceId(this.lecteur),
@@ -1142,9 +1171,17 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
         if (this.sleepTimer?.check()) return;
         if (this.queueEditPromise) await this.queueEditPromise;
         if (this.nextSongLoading) return;
-        if (this.repeatTrack && (reason === 'ended' || reason === 'ended-after-wake')) {
-            await this.repeatCurrentTrack();
-            return;
+        if (['ended', 'ended-after-wake'].includes(reason)) {
+            // Compteur de relectures : décrémenté AVANT le restart — un
+            // compteur de 1 rejoue UNE fois puis le prochain 'ended' avance
+            // dans la file ; manual/media-session ne passent jamais ici.
+            if ((this.repeatCount || 0) > 0) {
+                this.repeatCount -= 1;
+                this.repeatTrack = this.repeatCount > 0;
+                this.renderRepeatState?.();
+                await this.repeatCurrentTrack();
+                return;
+            }
         }
         this.logNextDiagnostic('START', {
             reason,
@@ -1729,6 +1766,9 @@ export function createPlayerController({ apiUrl: API_URL, fetchImpl = (...args) 
                 const newId = data.currentId ?? data[0];
                 const path = data.path ?? data[1];
                 this.currentId = newId;
+                // VRAI nouveau morceau : le compteur de relectures repart à
+                // zéro (il ne s'appliquait qu'au morceau précédent).
+                this.setRepeatCount(0);
                 this.userPausedAudio = false;
                 this.playerState.loading = true;
                 this.updatePlaybackUi({

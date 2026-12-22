@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=20261221-en-cours-queue-eligibility">
+  <link rel="stylesheet" href="style.css?v=20261222-multi-add">
 </head>
 <body class="auth-required">
 <section id="auth" class="auth auth-screen">
@@ -472,7 +472,9 @@
             <span>Lecture en cours</span>
             <strong id="overlay-context">YouPlayer</strong>
           </div>
-          <span class="now-playing-header-spacer" aria-hidden="true"></span>
+          <button id="nowPlayingOptions" class="player-icon-button player-options-button" type="button" aria-label="Options du morceau en cours" title="Options du morceau" hidden>
+            <span aria-hidden="true">⋯</span>
+          </button>
         </header>
 
         <div id="overlay-artwork" class="now-playing-artwork player-artwork-placeholder" aria-hidden="true">
@@ -513,7 +515,7 @@
             <span aria-hidden="true">⤨</span>
             <span>Aléatoire</span>
           </button>
-          <button id="reloadBtn" class="player-action-button" type="button" aria-pressed="false" title="Activer la répétition du morceau">
+          <button id="reloadBtn" class="player-action-button" type="button" aria-pressed="false" title="Répéter le morceau : 1, 2 ou 3 relectures (clic pour cycler)" aria-label="Répéter le morceau : 1, 2 ou 3 relectures (clic pour cycler)">
             <span aria-hidden="true">↻</span>
             <span>Relire</span>
           </button>

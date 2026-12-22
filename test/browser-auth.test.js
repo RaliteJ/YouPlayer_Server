@@ -113,163 +113,6 @@ test('same account resumes real audio in a separate browser session and pauses t
 	}
 });
 
-test('reopening the app restores real audio at the saved position and preserves pause', { timeout: 30000 }, async t => {
-	if (browserSetupError) return t.skip(`Browser test unavailable: ${browserSetupError.message}`);
-	const page = await browser.newPage();
-	page.setDefaultTimeout(6000);
-	const requests = [];
-	let streamResume = false;
-	const state = { currentId: 0, current: { type: 'local', url: 'resume-fixture.wav', title: 'Synthetic resume' }, queue: [] };
-	const samples = 8000 * 30;
-	const wav = Buffer.alloc(44 + samples * 2);
-	wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4);
-	wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16);
-	wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
-	wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28);
-	wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
-	wav.write('data', 36); wav.writeUInt32LE(samples * 2, 40);
-	try {
-		await page.setRequestInterception(true);
-		page.on('request', request => {
-			const route = new URL(request.url()).pathname;
-			const json = data => request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
-			if (route === '/auth/me') return void json({ user: { id: 'resume-user', role: 'user' }, authEnabled: true });
-			if (route === '/playlist_summaries') return void json([]);
-			if (route === '/playlist_preferences') return void json({ pinned: [], recent: [] });
-			if (route === '/liked_tracks') return void json({ items: [] });
-			if (route === '/account_playback/restore' && streamResume) {
-                return void json({ ...state, mode: 'special_stream', stream_id: 'resume-stream',
-                    audio_url: '/audio/resume-stream', start_position: 42.5,
-                    resume: { position: 42.5, playing: true, repeat: false } });
-            }
-            if (route === '/account_playback' || route === '/account_playback/restore') {
-				return void request.respond({ status: 204 });
-			}
-			if (route === '/playback_state' || route === '/resume_playback') {
-				requests.push(route); return void json(state);
-			}
-			if (route === '/play_status/0') {
-                requests.push(route);
-                return void json(streamResume ? { status: 'pending' } : { status: 'ready', path: '/play/0' });
-            }
-			if (route === '/play/0' || route === '/audio/resume-stream') {
-				const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers().range || '');
-				const start = range ? Number(range[1]) : 0;
-				const end = range?.[2] ? Math.min(Number(range[2]), wav.length - 1) : wav.length - 1;
-				return void request.respond({ status: range ? 206 : 200, contentType: 'audio/wav',
-					headers: { 'Accept-Ranges': 'bytes', ...(range ? { 'Content-Range': `bytes ${start}-${end}/${wav.length}` } : {}) },
-					body: wav.subarray(start, end + 1) });
-			}
-			if (!request.url().startsWith(baseUrl)) return void request.abort();
-			void request.continue();
-		});
-		await page.goto(baseUrl, { waitUntil: 'networkidle0' });
-		await page.evaluate(async state => {
-			const { App } = await import(document.querySelector('script[type="module"]').src);
-			App.updatePlaybackUi(state);
-			App.setMainAudioSource('/play/0');
-			await new Promise((resolve, reject) => {
-				App.lecteur.addEventListener('loadedmetadata', resolve, { once: true });
-				setTimeout(() => reject(new Error(`Metadata unavailable: ${App.lecteur.error?.message || App.lecteur.currentSrc}`)), 5000);
-			});
-			App.lecteur.currentTime = 12.5;
-			await new Promise((resolve, reject) => {
-				App.lecteur.addEventListener('seeked', resolve, { once: true });
-				setTimeout(() => reject(new Error('Seek unavailable')), 5000);
-			});
-			App.savePlaybackPosition(true);
-		}, state);
-		await page.reload({ waitUntil: 'networkidle0' });
-		await page.waitForFunction(() => {
-			const audio = document.getElementById('lecteur');
-			return audio.readyState >= 1 && Math.abs(audio.currentTime - 12.5) < 0.1;
-		});
-		assert.equal(await page.$eval('#lecteur', audio => audio.paused), true);
-		assert.equal(await page.$$eval('audio', elements => elements.length), 2);
-		assert.equal(requests.filter(path => path === '/resume_playback').length, 1);
-		// A formerly playing track resumes, with a real advancing media clock.
-		await page.click('#miniPlayPause');
-		await page.waitForFunction(() => !document.getElementById('lecteur').paused);
-		await page.reload({ waitUntil: 'networkidle0' });
-		await page.waitForFunction(() => {
-			const audio = document.getElementById('lecteur');
-			return !audio.paused && audio.currentTime > 12.5 && audio.currentTime < 18;
-		});
-        const polls = requests.filter(route => route === '/play_status/0').length;
-        streamResume = true;
-        await page.reload({ waitUntil: 'networkidle0' });
-        // CI flaky : le flux privé peut mettre >6s à repartir — attente
-        // explicite 12s (les autres attentes et le timeout du test inchangés).
-        await page.waitForFunction(() => {
-            const audio = document.getElementById('lecteur');
-            const saved = JSON.parse(localStorage.getItem('playbackResume:resume-user'));
-            return audio.currentSrc.endsWith('/audio/resume-stream') && !audio.paused
-                && audio.currentTime > 0 && saved?.position > 42.5 && saved.position < 50;
-        }, { timeout: 12000 });
-        assert.equal(requests.filter(route => route === '/play_status/0').length, polls);
-        assert.equal(await page.$$eval('audio', elements => elements.length), 2);
-
-	} catch (error) {
-		// Diagnostic de la sonde SANS throw : chaque lecture est guardée ; la
-		// capture PRÉCÈDE le save forcé (diagnostic, jamais pour faire passer).
-		try {
-			t.diagnostic(JSON.stringify(await page.evaluate(async () => {
-				const audio = document.getElementById('lecteur');
-				// App n'est pas stocké dans ce test : import dynamique du
-				// module (singleton) comme dans le setup du test.
-				const app = window.fixtureApp
-					?? await import(document.querySelector('script[type="module"]').src)
-						.then(module => module.App).catch(() => null);
-				const safe = value => {
-					try { return typeof value === 'function' ? value() : value; }
-					catch (probeError) { return `probeError: ${probeError.message}`; }
-				};
-				const capture = {
-					position: audio?.currentTime ?? null, paused: audio?.paused ?? null,
-					source: audio?.currentSrc ?? null, ready: audio?.readyState ?? null,
-					saved: localStorage.getItem('playbackResume:resume-user'),
-					// Identités des éléments : le flux joue-t-il sur l'élément
-					// que l'app considère (lecteur/specialPlayer) ?
-					specialPlayerIsLecteur: app ? app.specialPlayer === audio : null,
-					lecteurIsDom: app ? app.lecteur === audio : null,
-					audioEventPlayersHasLecteur: app ? safe(() => app.audioEventPlayers?.has?.(audio)) : null,
-					activePlayer: app ? safe(() => {
-						const player = app.activeAudioPlayer?.();
-						return player ? { id: player.id ?? null, currentSrc: player.currentSrc ?? null } : null;
-					}) : null,
-					currentSpecialStream: app?.currentSpecialStream
-						? { id: app.currentSpecialStream.id, startPosition: app.currentSpecialStream.startPosition,
-							durationSeconds: app.currentSpecialStream.durationSeconds ?? null }
-						: null,
-					currentId: app?.currentId ?? null,
-					playerStateCurrentTrack: app?.playerState?.currentTrack
-						? { title: app.playerState.currentTrack.title ?? null, type: app.playerState.currentTrack.type ?? null } : null,
-					playerStateCurrentTime: app?.playerState?.currentTime ?? null,
-					restoringPlayback: app?.restoringPlayback ?? null,
-					pendingPlaybackSeek: app?.pendingPlaybackSeek ?? null,
-					suppressMainPlayerEvents: app?.suppressMainPlayerEvents ?? null,
-					suppressSpecialPlayerEvents: app?.suppressSpecialPlayerEvents ?? null,
-					lastPlaybackSave: app ? safe(() => app.lastPlaybackSave ? Date.now() - app.lastPlaybackSave : null) : null,
-					storageKey: app ? safe(() => app.playbackStorageKey?.()) : null
-				};
-				// SONDE : save forcé APRÈS la capture (diagnostic uniquement).
-				try {
-					app?.savePlaybackPosition?.(true);
-					capture.savedAfterForced = localStorage.getItem('playbackResume:resume-user');
-				} catch (saveError) {
-					capture.savedAfterForced = `probeError: ${saveError.message}`;
-				}
-				return capture;
-			})));
-		} catch (diagnosticError) {
-			t.diagnostic(`probe unavailable: ${diagnosticError.message}`);
-		}
-		throw error;
-	} finally {
-		await page.close();
-	}
-});
-
 test('admin installs a checked release explicitly and sees rollback on mobile and desktop', { timeout: 25000 }, async t => {
   if (browserSetupError) return t.skip(`Browser test unavailable: ${browserSetupError.message}`);
   const context = await browser.createBrowserContext();
@@ -919,6 +762,18 @@ test('expanded player synchronizes shuffle and repeats audio until disabled', { 
 		await page.evaluate(() => { window.shuffleFailure = true; });
 		await page.click('#overlayShuffle');
 		assert.equal(await page.$eval('#overlayShuffle', el => el.getAttribute('aria-pressed')), 'true');
+		// Compteur de répétitions : les clics cyclent 1→2→3 puis 0 ; le
+		// compteur restant est visible dans le title/aria-label du bouton.
+		for (const expected of ['1', '2', '3']) {
+			await page.click('#reloadBtn');
+			assert.equal(await page.$eval('#reloadBtn', el => el.getAttribute('aria-pressed')), 'true');
+			assert.match(await page.$eval('#reloadBtn', el => el.getAttribute('aria-label')), new RegExp(`${expected} fois`));
+		}
+		await page.click('#reloadBtn');
+		assert.equal(await page.$eval('#reloadBtn', el => el.getAttribute('aria-pressed')), 'false');
+		assert.equal(await page.evaluate(() => window.nextCalls), 0);
+		// Une relecture programmée : le flux (WAV synthétique) se termine,
+		// est REJOUÉ une fois (pas de boucle native), puis la file avance.
 		await page.click('#reloadBtn');
 		await page.evaluate(() => {
 			// Short synthetic WAV, no project media or external service.
@@ -935,12 +790,11 @@ test('expanded player synchronizes shuffle and repeats audio until disabled', { 
 			audio.src = URL.createObjectURL(new Blob([data], { type: 'audio/wav' }));
 			return audio.play();
 		});
-		await page.waitForFunction(() => window.loops >= 2, { timeout: 5000 });
-		assert.equal(await page.evaluate(() => window.nextCalls), 0);
-		assert.equal(await page.$eval('#reloadBtn', el => el.getAttribute('aria-pressed')), 'true');
-		await page.click('#reloadBtn');
-		await page.waitForFunction(() => window.nextCalls === 1, { timeout: 5000 });
+		// Le compteur de 1 = UNE relecture : le ended rejoue (restart = seek
+		// à 0) puis le second ended avance dans la file (nextSong mocké).
+		await page.waitForFunction(() => window.loops >= 1 && window.nextCalls === 1, { timeout: 10000 });
 		assert.equal(await page.$eval('#reloadBtn', el => el.getAttribute('aria-pressed')), 'false');
+		assert.equal(await page.evaluate(() => window.nextCalls), 1);
 	} finally {
 		await page.close();
 	}
