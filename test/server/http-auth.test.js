@@ -299,6 +299,59 @@ test('reopening retries a failed remote track without changing its private cache
 	await assert.rejects(readFile(failedPath), { code: 'ENOENT' });
 });
 
+test('queue reorder reorders the displayed list, keeps the current track and rejects stale transitions', async () => {
+	const client = createClient();
+	const store = app.locals.youplayerStore;
+	const user = await store.createUser({ pseudo: 'queue-reorder', password: 'reorder-password123' });
+	await login(client, 'queue-reorder', 'reorder-password123');
+	const tracks = Array.from({ length: 8 }, (_, index) => ({
+		type: 'local', title: `Reorder ${index}`, url: `reorder-${index}.mp3`
+	}));
+	for (const track of tracks) await writeFile(path.join(tempRoot, 'local_song', track.url), 'synthetic audio');
+	await store.appendPlaylistItems(user.id, 'queue-reorder', tracks);
+	await client.request('/playlist_used', { method: 'POST', body: { arg: ['queue-reorder.json'], random: false } });
+	const first = await client.request('/next_song');
+	assert.equal(first.status, 200);
+	assert.equal(first.body.current.title, 'Reorder 0');
+	assert.deepEqual(first.body.queue.map(track => track.title),
+		['Reorder 1', 'Reorder 2', 'Reorder 3', 'Reorder 4', 'Reorder 5', 'Reorder 6', 'Reorder 7']);
+	const snapshot = first.body.queue.map(track => track.__sessionIndex);
+	assert.deepEqual(snapshot, [1, 2, 3, 4, 5, 6, 7]);
+
+	// Déplacement 3 → 1 (position affichée 2 → 0) : ordre explicite, courant stable.
+	const reordered = await client.request('/queue/reorder', { method: 'POST',
+		body: { from: 2, to: 0, snapshot, currentId: first.body.currentId } });
+	assert.equal(reordered.status, 200);
+	assert.deepEqual(reordered.body.queue.map(track => track.title),
+		['Reorder 3', 'Reorder 1', 'Reorder 2', 'Reorder 4', 'Reorder 5', 'Reorder 6', 'Reorder 7']);
+	assert.equal(reordered.body.currentId, first.body.currentId, 'the current track is untouched');
+
+	// Un ancien prefetched_next (attendait l'ancien premier, Reorder 1) : rejeté.
+	const stale = await client.request('/prefetched_next', { method: 'POST', body: {
+		transitionId: 'reorder-stale-transition', expectedTrackId: snapshot[0], previousTrackId: first.body.currentId
+	} });
+	assert.equal(stale.status, 409, 'a prefetched transition expecting the old first track is rejected');
+
+	// Le prochain next réel prend le NOUVEAU premier (Reorder 3).
+	const next = await client.request('/next_song');
+	assert.equal(next.status, 200);
+	assert.equal(next.body.current.title, 'Reorder 3');
+	assert.equal(next.body.currentId, reordered.body.queue[0].__sessionIndex);
+
+	// Cohérence stricte : snapshot périmé → 409 ; déplacement nul → 400 (la
+	// validation no-op passe AVANT la comparaison de fraîcheur).
+	const samePosition = await client.request('/queue/reorder', { method: 'POST',
+		body: { from: 0, to: 0, snapshot: [1, 2, 3], currentId: next.body.currentId } });
+	assert.equal(samePosition.status, 400, 'a no-op move is validated before the staleness check');
+	const staleSnapshot = await client.request('/queue/reorder', { method: 'POST',
+		body: { from: 0, to: 1, snapshot: [1, 2, 3], currentId: next.body.currentId } });
+	assert.equal(staleSnapshot.status, 409);
+	// Cohérence du courant : un autre currentId → 409.
+	const wrongCurrent = await client.request('/queue/reorder', { method: 'POST',
+		body: { from: 0, to: 1, snapshot: reordered.body.queue.map(t => t.__sessionIndex), currentId: 999 } });
+	assert.equal(wrongCurrent.status, 409);
+});
+
 test('account playback moves between sessions with the full queue and isolated ownership', async () => {
 	const phone = createClient();
 	const computer = createClient();

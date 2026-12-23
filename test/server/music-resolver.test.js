@@ -89,6 +89,54 @@ test('French official clips can resolve Spotify streams and downloads through vi
 	assert.deepEqual(downloaded, ['correct0001', 'synthetic']);
 });
 
+test('the general video fallback resolves the oEmbed-shaped target through the full pipeline', async () => {
+	const song = { title: 'Ibiza', artist: 'Jul, Jimmy Sax', duration_ms: 216000 };
+	// Surfaces YT Music vides (searchSongs/searchVideos) : la cible ne peut
+	// venir QUE du fallback vidéo général (yt-dlp) — tout est injecté,
+	// aucun réseau, aucun hardcode dans le code source.
+	const candidates = [
+		{ videoId: 'wrong000001', title: 'Jul - Ibiza (Live)', author: { name: 'Reprise Live' }, seconds: 216 },
+		{ videoId: 'JBvZD3u0TU4', title: 'JuL Ft Jimmy Sax // IBIZA // Clip officiel // 2019', author: { name: 'DORETDEPLATINE' }, seconds: 216 }
+	];
+	const match = await searchMusicTrack(song, {
+		getMusicClient: async () => ({
+			searchSongs: async () => [],
+			searchVideos: async () => []
+		}),
+		searchVideos: async () => ({ videos: candidates })
+	});
+	assert.equal(match.videoId, 'JBvZD3u0TU4', 'the oEmbed-shaped target wins via the general fallback');
+});
+
+test('delimited promotional suffixes and their adjacent year are stripped before matching', () => {
+	const song = { title: 'Ibiza', artist: 'Jul, Jimmy Sax', duration_ms: 216000 };
+	// Forme oEmbed réelle (titre // crédité // clip // année), uploader
+	// DORETDEPLATINE n'étant PAS l'artiste : le crédit du titre fait foi.
+	const target = {
+		videoId: 'JBvZD3u0TU4',
+		name: 'JuL Ft Jimmy Sax // IBIZA // Clip officiel // 2019',
+		author: { name: 'DORETDEPLATINE' },
+		duration: 216
+	};
+	assert.equal(selectMusicMatch(song, [target]), target);
+	// Multi-promo en chaîne finale : la référence renvoyée est le candidat
+	// lui-même (strictEqual sur le clone, pas sur la cible d'origine).
+	const multiPromo = { ...target, name: 'JuL Ft Jimmy Sax // IBIZA // Clip officiel // 4K' };
+	assert.equal(selectMusicMatch(song, [multiPromo]), multiPromo);
+	// Année SANS mot promo : jamais retirée → rejetée par le garde chiffres.
+	assert.equal(selectMusicMatch(song, [{ ...target, name: 'JuL // IBIZA // 2019' }]), null);
+	// Un morceau littéralement nommé par une année reste apparié.
+	const yearSong = { title: '1984', artist: 'Herbert', duration_ms: 240000 };
+	const yearVideo = { videoId: 'correct0001', name: 'Herbert - 1984', author: { name: 'Herbert - Topic' }, duration: 240 };
+	assert.equal(selectMusicMatch(yearSong, [yearVideo]), yearVideo);
+	// Uploader inconnu sans crédit dans le titre : jamais accepté.
+	assert.equal(selectMusicMatch(song, [{ ...target, name: 'IBIZA' }]), null);
+	// Les variants (live/remix) restent rejetés même avec un suffixe promo.
+	assert.equal(selectMusicMatch(song, [{ ...target, name: 'JuL // IBIZA (Live) // Clip officiel' }]), null);
+	// Chaîne promo complète retirée, la durée garde le dernier mot.
+	assert.equal(selectMusicMatch(song, [{ ...target, duration: 300 }]), null);
+});
+
 test('the main performer is required when several artists are listed', () => {
 	const duet = { ...song, artist: 'Étoile, Invité' };
 	assert.equal(selectMusicMatch(duet, [candidate({ artist: { name: 'Invité' } })]), null);

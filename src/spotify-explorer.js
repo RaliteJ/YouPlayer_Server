@@ -357,7 +357,12 @@ export function createSpotifyExplorer({
 	function bindTrackRows() {
 		els.results.querySelectorAll?.('.spotify-track-row').forEach(row => {
 			const track = state.entities.get(`track:${row.dataset.entityId}`);
-			if (track) bindQueueSwipe(row, trackPayload(track));
+			if (track) {
+				// Le payload vit sur la rangée comme sur les cartes externes :
+				// la multi-sélection lit les cartes de façon uniforme.
+				row.dataset.youplayerTrack = JSON.stringify(trackPayload(track));
+				bindQueueSwipe(row, trackPayload(track));
+			}
 		});
 		renderLikeButtons();
 	}
@@ -391,6 +396,7 @@ export function createSpotifyExplorer({
 	}
 
 	function renderSearch(data, filter = "all", external = null, mixedMode = false, query = "") {
+		exitMultiSelect(); // les résultats sont remplacés : la sélection expire
 		state.currentPlaylist = null;
 		state.currentCollectionType = null;
 		state.currentPlaylistTracks = [];
@@ -572,6 +578,8 @@ export function createSpotifyExplorer({
 		more.addEventListener("click", () => {
 			cursor = Math.min(cursor + 10, all.length);
 			refresh();
+			// Mode sélection actif : les nouveaux nœuds reçoivent leurs cases.
+			if (selection.active) for (const node of trackNodes()) injectCheckbox(node);
 		});
 		refresh();
 	}
@@ -720,6 +728,7 @@ export function createSpotifyExplorer({
 	}
 
 	function renderPlaylist(playlist, reset = true) {
+		exitMultiSelect(); // hors recherche : la sélection expire
 		state.currentPlaylist = playlist;
 		state.currentCollectionType = "playlist";
 		const playlistItems = playlist.tracks?.items || playlist.items || [];
@@ -802,6 +811,7 @@ export function createSpotifyExplorer({
 	}
 
 	function renderAlbum(album) {
+		exitMultiSelect();
 		state.currentPlaylist = album;
 		state.currentCollectionType = "album";
 		hideDetail();
@@ -831,6 +841,7 @@ export function createSpotifyExplorer({
 	}
 
 	function renderArtist(data) {
+		exitMultiSelect();
 		state.currentPlaylist = null;
 		state.currentCollectionType = null;
 		state.currentPlaylistTracks = [];
@@ -1276,7 +1287,182 @@ export function createSpotifyExplorer({
 		openAddModal(trackPayload(track));
 	}
 
+	// --- Multi-sélection de la RECHERCHE (appui long sur un morceau) ---
+	// Scope strict : les cartes MORCEAU de la liste mixte (`.spotify-track-list`)
+	// — jamais les collections/bibliothèque/playlist ni les cartes
+	// artistes/albums/playlists. Pré-activation : scroll/swipe/clic lecture
+	// intacts (hold ~350 ms immobile, moves > 10px = annulation) ; boutons
+	// imbriqués (like/artiste/⋯) exclus ; sortie = Esc/Annuler/nouvelle
+	// recherche/filtre/compte ; le ⋯ d'un morceau coché = l'ajout GROUPÉ.
+	const selection = { active: false, account: null, checked: new Set(), bar: null };
+
+	function trackNodes() {
+		return [...els.results?.querySelectorAll?.(
+			'.spotify-track-list .spotify-track-row, .spotify-track-list .video-card.track-card') || []];
+	}
+
+	function trackNodePayload(node) {
+		if (!node) return null;
+		if (node.classList.contains('spotify-track-row')) {
+			const track = state.entities.get(`track:${node.dataset.entityId}`);
+			if (track) return trackPayload(track);
+		}
+		// Rangées Spotify liées (bindTrackRows) et cartes externes : le
+		// payload complet vit sur la carte — lecture uniforme.
+		try { return JSON.parse(node.dataset.youplayerTrack || 'null'); } catch { return null; }
+	}
+
+	function trackNodeKey(node) {
+		const payload = trackNodePayload(node);
+		if (!payload) return null;
+		if (payload.type === 'spotify') return `spotify:${node.dataset.entityId}`;
+		return `${payload.type}:${payload.url || payload.title}`;
+	}
+
+	function isInteractiveTarget(event) {
+		return Boolean(event.target?.closest?.('button, input, select, a, [data-track-menu], .song-like, .spotify-inline-link, [data-channel-profile], [data-soundcloud-artist-url]'));
+	}
+
+	function injectCheckbox(node) {
+		if (node.querySelector?.(':scope > .multi-select-box')) return;
+		const checkbox = document.createElement('input');
+		checkbox.type = 'checkbox';
+		checkbox.className = 'multi-select-box';
+		const payload = trackNodePayload(node);
+		checkbox.setAttribute('aria-label', `Sélectionner ${payload?.title || 'ce titre'}`);
+		checkbox.addEventListener('click', event => event.stopPropagation());
+		checkbox.addEventListener('change', () => toggleChecked(node, checkbox.checked));
+		node.prepend?.(checkbox);
+		node.classList.add('multi-select-active');
+	}
+
+	function toggleChecked(node, on) {
+		const key = trackNodeKey(node);
+		if (!key) return;
+		if (on) selection.checked.add(key); else selection.checked.delete(key);
+		node.classList.toggle('multi-selected', on);
+		const box = node.querySelector?.(':scope > .multi-select-box');
+		if (box) box.checked = on;
+		updateSelectionBar();
+	}
+
+	function showSelectionBar() {
+		if (selection.bar) return;
+		const bar = document.createElement('div');
+		bar.className = 'multi-select-bar';
+		bar.setAttribute('role', 'status');
+		const label = document.createElement('span');
+		label.className = 'multi-select-count';
+		const cancel = document.createElement('button');
+		cancel.type = 'button';
+		cancel.className = 'btn-small multi-select-cancel';
+		cancel.textContent = 'Annuler';
+		cancel.addEventListener('click', () => exitMultiSelect());
+		bar.append(label, cancel);
+		const list = els.results?.querySelector?.('.spotify-track-list');
+		(list?.parentElement || els.results)?.prepend?.(bar);
+		selection.bar = bar;
+		updateSelectionBar();
+	}
+
+	function updateSelectionBar() {
+		if (!selection.bar) return;
+		const label = selection.bar.querySelector?.('.multi-select-count');
+		if (label) label.textContent =
+			`${selection.checked.size} sélectionné${selection.checked.size > 1 ? 's' : ''}`;
+	}
+
+	function enterMultiSelect(firstNode) {
+		selection.active = true;
+		selection.account = getCurrentUser()?.id ?? null;
+		selection.checked = new Set();
+		for (const node of trackNodes()) injectCheckbox(node);
+		showSelectionBar();
+		toggleChecked(firstNode, true);
+	}
+
+	function exitMultiSelect() {
+		selection.active = false;
+		selection.checked = new Set();
+		for (const node of trackNodes()) {
+			node.classList.remove('multi-select-active', 'multi-selected');
+			node.querySelector?.(':scope > .multi-select-box')?.remove();
+		}
+		selection.bar?.remove();
+		selection.bar = null;
+	}
+
+	// Le groupe cochée, dans l'ordre DOM visible — null hors mode ou si la
+	// carte cliquée n'est pas cochée (les actions individuelles s'appliquent).
+	function groupAddPayloads(button) {
+		if (!selection.active) return null;
+		if ((getCurrentUser()?.id ?? null) !== selection.account) { exitMultiSelect(); return null; }
+		const card = button?.closest?.('.spotify-track-row, .video-card.track-card');
+		if (!card?.classList.contains('multi-selected')) return null;
+		const payloads = [];
+		for (const node of trackNodes()) {
+			if (!node.classList.contains('multi-selected')) continue;
+			const payload = trackNodePayload(node);
+			if (payload) payloads.push(payload);
+		}
+		return payloads.length ? { multiAdd: payloads } : null;
+	}
+
+	let selectionHold = null;
+	// Fin d'un appui long : le clic parasite au relâchement ne doit JAMAIS
+	// jouer la carte (suppression en capture, une fois).
+	let suppressCardClickUntil = 0;
+	function cancelSelectionHold() {
+		if (!selectionHold) return;
+		clearTimeout(selectionHold.timer);
+		selectionHold = null;
+	}
+
+	function bindMultiSelectEvents() {
+		// Appui long = entrée en sélection (ou toggle d'une autre carte) ;
+		// tout mouvement > 10px avant activation = scroll/swipe ordinaire.
+		els.results?.addEventListener?.('pointerdown', event => {
+			if (isInteractiveTarget(event)) return;
+			const node = event.target?.closest?.('.spotify-track-row, .video-card.track-card');
+			if (!node || !trackNodePayload(node)) return;
+			cancelSelectionHold();
+			selectionHold = { x: event.clientX, y: event.clientY, timer: setTimeout(() => {
+				selectionHold = null;
+				// Le relâchement qui suit ne doit jamais jouer la carte.
+				suppressCardClickUntil = Date.now() + 500;
+				if (selection.active) toggleChecked(node, !node.classList.contains('multi-selected'));
+				else enterMultiSelect(node);
+			}, 350) };
+		});
+		els.results?.addEventListener?.('pointermove', event => {
+			if (!selectionHold) return;
+			if (Math.abs(event.clientX - selectionHold.x) > 10
+				|| Math.abs(event.clientY - selectionHold.y) > 10) cancelSelectionHold();
+		});
+		els.results?.addEventListener?.('pointerup', cancelSelectionHold);
+		els.results?.addEventListener?.('pointercancel', cancelSelectionHold);
+		// En mode sélection, un clic sur une carte ne JOUE JAMAIS (toggle par
+		// case/appui long seulement) ; le relâchement d'un appui long est
+		// toujours supprimé une fois — le tout EN CAPTURE (avant le onclick
+		// propre de la carte) ; les cases/boutons passent normalement.
+		els.results?.addEventListener?.('click', event => {
+			if (selection.active && !isInteractiveTarget(event)) {
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				return;
+			}
+			if (Date.now() >= suppressCardClickUntil) return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+		}, true);
+		// Esc = sortie de sélection.
+		pageRoot.addEventListener?.('keydown', event => {
+			if (event.key === 'Escape' && selection.active) exitMultiSelect();
+		});
+	}
+
 	function bindEvents() {
+		bindMultiSelectEvents();
 		const scrollPositions = new WeakMap();
 		pageRoot.addEventListener?.('scroll', async (event) => {
 			const container = event.target === pageRoot ? pageRoot.scrollingElement : event.target;
@@ -1402,6 +1588,8 @@ export function createSpotifyExplorer({
 				const menuButton = event.target.closest('[data-track-menu]');
 				if (menuButton) {
 					event.stopPropagation();
+					// Le menu s'ouvre normalement : le groupe coché est appliqué
+					// par openSongActionMenu sur l'action « Ajouter » seulement.
 					const track = state.entities.get(`track:${menuButton.dataset.trackMenu}`);
 					if (track) openTrackMenu(menuButton, trackPayload(track));
 					return;
@@ -1461,7 +1649,13 @@ export function createSpotifyExplorer({
 	}
 
 	return {
+		// Multi-sélection de recherche : le groupe coché (ordre DOM visible)
+		// pour le menu ⋯ d'une carte cochée ; null hors mode/hors recherche.
+		groupAddPayloads(button) {
+			return groupAddPayloads(button);
+		},
 		reset() {
+			exitMultiSelect();
 			state.accountId = getCurrentUser()?.id ?? null;
 			state.accountRevision++;
 			state.requestRevision++;
@@ -1491,6 +1685,7 @@ export function createSpotifyExplorer({
 		// ferme ; filtres/options/cible d'import et cases conservées.
 		clearSearch() {
 			requestGuard(true);
+			exitMultiSelect();
 			closeChannelProfile?.();
 			hideDetail();
 			state.lastSearch = null;

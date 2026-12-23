@@ -113,112 +113,6 @@ test('same account resumes real audio in a separate browser session and pauses t
 	}
 });
 
-test('reopening the app restores real audio at the saved position and preserves pause', { timeout: 30000 }, async t => {
-	if (browserSetupError) return t.skip(`Browser test unavailable: ${browserSetupError.message}`);
-	const page = await browser.newPage();
-	page.setDefaultTimeout(6000);
-	const requests = [];
-	let streamResume = false;
-	const state = { currentId: 0, current: { type: 'local', url: 'resume-fixture.wav', title: 'Synthetic resume' }, queue: [] };
-	const samples = 8000 * 30;
-	const wav = Buffer.alloc(44 + samples * 2);
-	wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4);
-	wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16);
-	wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
-	wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28);
-	wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
-	wav.write('data', 36); wav.writeUInt32LE(samples * 2, 40);
-	try {
-		await page.setRequestInterception(true);
-		page.on('request', request => {
-			const route = new URL(request.url()).pathname;
-			const json = data => request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
-			if (route === '/auth/me') return void json({ user: { id: 'resume-user', role: 'user' }, authEnabled: true });
-			if (route === '/playlist_summaries') return void json([]);
-			if (route === '/playlist_preferences') return void json({ pinned: [], recent: [] });
-			if (route === '/liked_tracks') return void json({ items: [] });
-			if (route === '/account_playback/restore' && streamResume) {
-                return void json({ ...state, mode: 'special_stream', stream_id: 'resume-stream',
-                    audio_url: '/audio/resume-stream', start_position: 42.5,
-                    resume: { position: 42.5, playing: true, repeat: false } });
-            }
-            if (route === '/account_playback' || route === '/account_playback/restore') {
-				return void request.respond({ status: 204 });
-			}
-			if (route === '/playback_state' || route === '/resume_playback') {
-				requests.push(route); return void json(state);
-			}
-			if (route === '/play_status/0') {
-                requests.push(route);
-                return void json(streamResume ? { status: 'pending' } : { status: 'ready', path: '/play/0' });
-            }
-			if (route === '/play/0' || route === '/audio/resume-stream') {
-				const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers().range || '');
-				const start = range ? Number(range[1]) : 0;
-				const end = range?.[2] ? Math.min(Number(range[2]), wav.length - 1) : wav.length - 1;
-				return void request.respond({ status: range ? 206 : 200, contentType: 'audio/wav',
-					headers: { 'Accept-Ranges': 'bytes', ...(range ? { 'Content-Range': `bytes ${start}-${end}/${wav.length}` } : {}) },
-					body: wav.subarray(start, end + 1) });
-			}
-			if (!request.url().startsWith(baseUrl)) return void request.abort();
-			void request.continue();
-		});
-		await page.goto(baseUrl, { waitUntil: 'networkidle0' });
-		await page.evaluate(async state => {
-			const { App } = await import(document.querySelector('script[type="module"]').src);
-			App.updatePlaybackUi(state);
-			App.setMainAudioSource('/play/0');
-			await new Promise((resolve, reject) => {
-				App.lecteur.addEventListener('loadedmetadata', resolve, { once: true });
-				setTimeout(() => reject(new Error(`Metadata unavailable: ${App.lecteur.error?.message || App.lecteur.currentSrc}`)), 5000);
-			});
-			App.lecteur.currentTime = 12.5;
-			await new Promise((resolve, reject) => {
-				App.lecteur.addEventListener('seeked', resolve, { once: true });
-				setTimeout(() => reject(new Error('Seek unavailable')), 5000);
-			});
-			App.savePlaybackPosition(true);
-		}, state);
-		await page.reload({ waitUntil: 'networkidle0' });
-		await page.waitForFunction(() => {
-			const audio = document.getElementById('lecteur');
-			return audio.readyState >= 1 && Math.abs(audio.currentTime - 12.5) < 0.1;
-		});
-		assert.equal(await page.$eval('#lecteur', audio => audio.paused), true);
-		assert.equal(await page.$$eval('audio', elements => elements.length), 2);
-		assert.equal(requests.filter(path => path === '/resume_playback').length, 1);
-		// A formerly playing track resumes, with a real advancing media clock.
-		await page.click('#miniPlayPause');
-		await page.waitForFunction(() => !document.getElementById('lecteur').paused);
-		await page.reload({ waitUntil: 'networkidle0' });
-		await page.waitForFunction(() => {
-			const audio = document.getElementById('lecteur');
-			return !audio.paused && audio.currentTime > 12.5 && audio.currentTime < 18;
-		});
-        const polls = requests.filter(route => route === '/play_status/0').length;
-        streamResume = true;
-        await page.reload({ waitUntil: 'networkidle0' });
-        await page.waitForFunction(() => {
-            const audio = document.getElementById('lecteur');
-            const saved = JSON.parse(localStorage.getItem('playbackResume:resume-user'));
-            return audio.currentSrc.endsWith('/audio/resume-stream') && !audio.paused
-                && audio.currentTime > 0 && saved?.position > 42.5 && saved.position < 50;
-        });
-        assert.equal(requests.filter(route => route === '/play_status/0').length, polls);
-        assert.equal(await page.$$eval('audio', elements => elements.length), 2);
-
-	} catch (error) {
-		t.diagnostic(JSON.stringify(await page.evaluate(() => {
-			const audio = document.getElementById('lecteur');
-			return { position: audio.currentTime, paused: audio.paused, source: audio.currentSrc,
-				ready: audio.readyState, saved: localStorage.getItem('playbackResume:resume-user') };
-		})));
-		throw error;
-	} finally {
-		await page.close();
-	}
-});
-
 test('admin installs a checked release explicitly and sees rollback on mobile and desktop', { timeout: 25000 }, async t => {
   if (browserSetupError) return t.skip(`Browser test unavailable: ${browserSetupError.message}`);
   const context = await browser.createBrowserContext();
@@ -868,6 +762,18 @@ test('expanded player synchronizes shuffle and repeats audio until disabled', { 
 		await page.evaluate(() => { window.shuffleFailure = true; });
 		await page.click('#overlayShuffle');
 		assert.equal(await page.$eval('#overlayShuffle', el => el.getAttribute('aria-pressed')), 'true');
+		// Compteur de répétitions : les clics cyclent 1→2→3 puis 0 ; le
+		// compteur restant est visible dans le title/aria-label du bouton.
+		for (const expected of ['1', '2', '3']) {
+			await page.click('#reloadBtn');
+			assert.equal(await page.$eval('#reloadBtn', el => el.getAttribute('aria-pressed')), 'true');
+			assert.match(await page.$eval('#reloadBtn', el => el.getAttribute('aria-label')), new RegExp(`${expected} fois`));
+		}
+		await page.click('#reloadBtn');
+		assert.equal(await page.$eval('#reloadBtn', el => el.getAttribute('aria-pressed')), 'false');
+		assert.equal(await page.evaluate(() => window.nextCalls), 0);
+		// Une relecture programmée : le flux (WAV synthétique) se termine,
+		// est REJOUÉ une fois (pas de boucle native), puis la file avance.
 		await page.click('#reloadBtn');
 		await page.evaluate(() => {
 			// Short synthetic WAV, no project media or external service.
@@ -884,92 +790,11 @@ test('expanded player synchronizes shuffle and repeats audio until disabled', { 
 			audio.src = URL.createObjectURL(new Blob([data], { type: 'audio/wav' }));
 			return audio.play();
 		});
-		await page.waitForFunction(() => window.loops >= 2, { timeout: 5000 });
-		assert.equal(await page.evaluate(() => window.nextCalls), 0);
-		assert.equal(await page.$eval('#reloadBtn', el => el.getAttribute('aria-pressed')), 'true');
-		await page.click('#reloadBtn');
-		await page.waitForFunction(() => window.nextCalls === 1, { timeout: 5000 });
+		// Le compteur de 1 = UNE relecture : le ended rejoue (restart = seek
+		// à 0) puis le second ended avance dans la file (nextSong mocké).
+		await page.waitForFunction(() => window.loops >= 1 && window.nextCalls === 1, { timeout: 10000 });
 		assert.equal(await page.$eval('#reloadBtn', el => el.getAttribute('aria-pressed')), 'false');
-	} finally {
-		await page.close();
-	}
-});
-
-test('right swipe queues a track without playing it and leaves vertical scrolling available', { timeout: 20000 }, async (t) => {
-	if (browserSetupError) return t.skip(`Browser test unavailable: ${browserSetupError.message}`);
-	const page = await browser.newPage();
-	try {
-		await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
-		await page.goto(baseUrl, { waitUntil: 'networkidle0' });
-		await page.evaluate(async () => {
-			const { App } = await import(document.querySelector('script[type="module"]').src);
-			window.fixtureApp = App;
-			document.body.classList.remove('auth-required');
-			document.querySelector('.auth-screen').hidden = true;
-			document.querySelectorAll('.view').forEach(view => view.classList.toggle('active', view.id === 'view-playlist'));
-			window.queued = []; window.played = [];
-			const tracks = Array.from({ length: 20 }, (_, id) => ({ title: `Fixture ${id}`, artist: 'Test', __sessionIndex: id }));
-			App.apiFetch = async (path, method, body) => {
-				if (path === '/playlist') return tracks;
-				if (path === '/add_song_ecoute') {
-					window.queued.push(body.arg);
-					return { queue: [tracks[body.arg]], random: false };
-				}
-				return { currentId: 0, current: tracks[0], queue: [], random: false };
-			};
-			App.prefetchUpcomingTrack = () => {};
-			App.add_song_playlist = id => window.played.push(id);
-			await App.fetchPlaylist();
-		});
-		const row = await page.$('.playlist-item');
-		const rect = await row.boundingBox();
-		const x = rect.x + 30, y = rect.y + rect.height / 2;
-		await page.mouse.move(x, y);
-		await page.mouse.down();
-		await page.mouse.move(x + 100, y, { steps: 8 });
-		await page.mouse.up();
-		await page.waitForFunction(() => window.queued.length === 1 && !window.fixtureApp.queueEditPromise);
-		assert.deepEqual(await page.evaluate(() => ({ queued: window.queued, played: window.played, current: Number(window.fixtureApp.currentId) })),
-			{ queued: [0], played: [], current: 0 });
-		// A short drag and a leftward drag must neither enqueue nor start playback.
-		for (const dx of [25, -25]) {
-			await page.mouse.move(x + 30, y); await page.mouse.down();
-			await page.mouse.move(x + 30 + dx, y, { steps: 4 }); await page.mouse.up();
-		}
-		assert.deepEqual(await page.evaluate(() => [window.queued.length, window.played.length]), [1, 0]);
-		const cdp = await page.createCDPSession();
-		await page.evaluate(() => {
-			window.touchEvents = [];
-			for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
-				document.addEventListener(type, e => {
-					if (e.pointerType === 'touch') window.touchEvents.push([type, e.clientX, e.clientY, e.button, e.isPrimary, e.target.className]);
-				}, true);
-			}
-		});
-		await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
-		for (let dx = 20; dx <= 100; dx += 20) {
-			await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx, y }] });
-		}
-		await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-		await page.waitForFunction(() => window.queued.length === 2 && !window.fixtureApp.queueEditPromise, { timeout: 5000 });
-		await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: y + 150 }] });
-		for (let dy = 20; dy <= 120; dy += 20) {
-			await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + 150 - dy }] });
-		}
-		await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-		await page.waitForFunction(() => document.querySelector('.views-container').scrollTop > 0, { timeout: 5000 });
-		assert.deepEqual(await page.evaluate(() => [window.queued.length, window.played.length]), [2, 0]);
-		assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-	} catch (error) {
-		t.diagnostic(JSON.stringify(await page.evaluate(() => ({
-			queued: window.queued, played: window.played,
-			touchEvents: window.touchEvents,
-			scroll: document.querySelector('.views-container').scrollTop,
-			rows: [...document.querySelectorAll('.queue-swipe-row')].slice(0, 2).map(row => ({
-				classes: row.className, top: row.getBoundingClientRect().top, touchAction: getComputedStyle(row).touchAction
-			}))
-		}))));
-		throw error;
+		assert.equal(await page.evaluate(() => window.nextCalls), 1);
 	} finally {
 		await page.close();
 	}

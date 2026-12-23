@@ -88,6 +88,39 @@ export function installAndroidPlayer(app, host = window) {
         '/delete_playlist', '/delete_from_playlist', '/add_song_ecoute']);
     const originalApi = app.apiFetch.bind(app);
     app.apiFetch = async (path, method = 'GET', body = null) => {
+        if (path === '/queue/reorder' && method === 'POST') {
+            // La mutation passe par le HTTP de la webview (route absente de
+            // l'allowlist Java) ; puis /playback_state passe par le PONT :
+            // le serverState natif est remis à jour et son publish périodique
+            // n'écrase plus l'ordre affiché. Identités capturées AVANT le
+            // POST : jamais de GET ni d'adoption pour un autre compte.
+            const ownerId = app.currentUser?.id ?? null;
+            const generation = app.accountPlaybackGeneration || 0;
+            const sameAccount = () => (app.currentUser?.id ?? null) === ownerId
+                && (app.accountPlaybackGeneration || 0) === generation;
+            const result = await originalApi(path, method, body);
+            const postError = app.lastApiError ?? null;
+            if (!result) {
+                if (postError?.status === 409 && sameAccount()) {
+                    // Conflit : le serverState natif est quand même remis à
+                    // jour (resync) ; l'erreur du POST n'est réinjectée que
+                    // si le compte est toujours le même, et la réponse reste
+                    // null pour le contrôleur.
+                    await app.apiFetch('/playback_state');
+                    if (sameAccount()) app.lastApiError = postError;
+                }
+                return null;
+            }
+            // Compte/génération changés pendant le POST : pas de GET.
+            if (!sameAccount()) return result;
+            const fresh = await app.apiFetch('/playback_state');
+            // Compte/génération changés pendant le GET : pas d'adoption
+            // intercompte — la réponse web fait foi.
+            if (!sameAccount()) return result;
+            // La fraîche n'est utilisée que si elle est exploitable (ordre) ;
+            // le contrôleur garde ses gardes currentId/compte.
+            return fresh && Array.isArray(fresh.queue) ? fresh : result;
+        }
         if (!routes.has(path)) return originalApi(path, method, body);
         app.lastApiError = null;
         const response = await request({ command: 'api', path, method, body }).catch(() => ({ status: 503 }));

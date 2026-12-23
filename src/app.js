@@ -63,9 +63,18 @@ const App = {
     userPausedAudio: false,
     queueDrawerOpen: false,
     nowPlayingOpen: false,
+    nowPlayingOptionsButton: null,
+    // ⋯ du header élargi : visible/focalisable seulement quand un morceau
+    // courant existe ; tenu à jour par le wrapper de updatePlaybackUi.
+    updateNowPlayingMenuState() {
+        const button = this.nowPlayingOptionsButton;
+        if (!button) return;
+        button.hidden = this.currentId == null;
+    },
     previousSongLoading: false,
     queueEditPromise: null,
     repeatTrack: false,
+    repeatCount: 0,
     currentUser: null,
     availablePlaylists: [],
     viewHistory: [],
@@ -419,10 +428,27 @@ const App = {
         // Contrôles Audio
         document.getElementById('next').onclick = () => this.advanceToNextSong('manual');
         document.getElementById('prev').onclick = () => this.previousTrack();
-        document.getElementById('reloadBtn').onclick = () => this.setRepeatMode(!this.repeatTrack);
+        // Répétition finie : le clic cycle le compteur 0→1→2→3→0.
+        document.getElementById('reloadBtn').onclick = () => this.cycleRepeat();
         this.miniPlayerOpen?.addEventListener('click', () => this.openNowPlaying());
         this.playerArtwork?.addEventListener('click', () => this.openNowPlaying());
         this.nowPlayingClose?.addEventListener('click', () => this.closeNowPlaying());
+        // ⋯ du header élargi : menu d'actions du MORCEAU EN COURS (request =
+        // l'identifiant de session courant → play/next/add via les API
+        // existantes ; le delete y est toujours refusé ; la source Spotify
+        // reste offerte si éligible — sans `discovered`, le request ne
+        // devient jamais l'objet morceau).
+        this.nowPlayingOptionsButton = document.getElementById('nowPlayingOptions');
+        this.nowPlayingOptionsButton?.addEventListener('click', event => {
+            event.stopPropagation();
+            if (this.currentId == null) return;
+            this.openSongActionMenu(event.currentTarget, {
+                ...(this.lastPlaybackState?.current || {}),
+                __sessionIndex: this.currentId
+            }, { allowDelete: false });
+        });
+        // L'état du bouton est tenu à jour par le hook direct
+        // updateNowPlayingMenuState?.() en fin de updatePlaybackUi (player-view).
         this.bindNowPlayingSwipeToClose();
         this.miniPlayPause?.addEventListener('click', () => this.togglePlayback());
         this.miniShuffle?.addEventListener('click', () =>
